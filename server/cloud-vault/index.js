@@ -10,6 +10,7 @@ const path = require('path');
 const http = require('http');
 const { createHash } = require('crypto');
 const express = require('express');
+const { lookupVerification } = require('./verification-directory');
 const cors = require('cors');
 const { createBodyParser } = require('./body-parser');
 const { assertFileStorageBudget } = require('./storage-budget');
@@ -598,16 +599,8 @@ function validateSyncRequest(payload, accountId, op) {
       // она здесь, а не берётся на слово: клиент можно пересобрать, и если бы
       // сервер верил присланному «мне разрешено», список не значил бы ничего.
       if (payload.badge != null && (typeof payload.badge !== 'string' || payload.badge.length > MAX_GRANT_LEN)) return null;
-      // Бумага привязана к аккаунту: did в ней должен совпасть с did ключа
-      // аккаунта — того самого, чей хеш стоит в accountId и в адресе запроса.
-      // Без этой сверки бумагу можно было бы переписать себе: контактам она
-      // приходит в конверте профиля открытым текстом.
-      const unlocked = payload.badge
-        ? grantedUsername(payload.badge, didKeyFromPublicKeyB64(payload.accountPublicKeyB64 || payload.publicKeyB64))
-        : null;
-      // Правила длины, набора символов и списка оставленных имён проверяет
-      // сервер, а не только экран: клиент можно пересобрать без проверки.
-      const username = normalizeClaimableUsername(payload.username, unlocked);
+      // Parse the canonical name before checking its profile-key binding.
+      const username = normalizeLookupUsername(payload.username);
       if (!username) return null;
       // v4.32.607: ключ профиля для справочника. Необязателен — старый клиент
       // его не шлёт, и имя тогда просто остаётся без владельца, — но если он
@@ -631,6 +624,11 @@ function validateSyncRequest(payload, accountId, op) {
         if (!ok) return null;
         profilePublicKeyB64 = payload.profilePublicKeyB64;
       }
+      // A badge authorizes its verified profile, not a sibling profile or a group.
+      const unlocked = !subject && payload.badge
+        ? grantedUsername(payload.badge, didKeyFromPublicKeyB64(profilePublicKeyB64 || payload.accountPublicKeyB64 || payload.publicKeyB64))
+        : null;
+      if (!normalizeClaimableUsername(username, unlocked)) return null;
       // v4.32.722: имя, которым владелец назвался, — для карточки, открытой
       // по @имени незнакомцем. Накрыто подписью запроса, как и всё в payload.
       // Необязательно; не-строка — отказ, а не молчаливый пропуск: так
@@ -1440,6 +1438,13 @@ app.post('/v1/post/:postId/delete', (req, res) => {
   } catch {
     return res.status(500).json({ error: 'public_post_delete_failed' });
   }
+});
+
+// Read-only signed authority projection; issuance is root CLI only.
+app.get('/v1/verification/:publicKey', (req, res) => {
+  noStore(res);
+  const result = lookupVerification(process.env.AIRCHAT_VERIFICATION_PUBLIC_FILE, req.params.publicKey, (username) => syncDb.lookupUsername(username));
+  return res.status(result.status).json(result.body);
 });
 
 /**

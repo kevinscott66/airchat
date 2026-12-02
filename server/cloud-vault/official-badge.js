@@ -10,19 +10,12 @@
  * Открытая половина ключа здесь — это всё, что серверу нужно и что ему можно
  * доверить: подписывают бумаги снаружи, закрытый ключ в образ не попадает.
  *
- * Что связывает бумагу с предъявителем. Нагрузка содержит `did` аккаунта, а
- * подписан сам запрос ключом аккаунта (`accountPublicKeyB64`). Совпадение
- * этих двух — единственное, что мешает переписать чужую бумагу себе: она
- * ездит в конверте профиля открытым текстом, и любой собеседник официального
- * аккаунта видел бы её целиком.
- *
- * Оговорка, которую важно знать. Запрос синхронизации подписывается ключом
- * НУЛЕВОГО вывода сид-фразы (`deriveKeyPairFromMnemonic`), а галочка лежит в
- * карточке конкретного профиля. На основном профиле это один и тот же ключ, и
- * проверка точна. Для дополнительных профилей (их до четырёх на сид-фразу)
- * did не совпадёт, и сервер имя не откроет. Так и задумано: расширять доверие
- * на братские профили пришлось бы «на слово клиента», а слову клиента в
- * реестре имён веры нет — ровно за этим сервер и проверяет всё заново.
+ * The sync request proves the account root; usernameDirectoryBinding separately
+ * proves the claimed profile key. The badge must bind that proved profile DID,
+ * including secondary profiles. Without a profile proof, legacy clients can
+ * authorize only their own root DID. Group subjects cannot borrow account badges.
+ * New server-root grants require v2 and expire within seven days; existing legacy
+ * issuer v1 grants remain readable.
  */
 const { ed25519 } = require('@noble/curves/ed25519.js');
 
@@ -32,7 +25,9 @@ const { ed25519 } = require('@noble/curves/ed25519.js');
  * не читаются, а новые ещё не выданы. Клиентская копия — в
  * `src/core/identity/officialKeys.ts`; расхождение ловит тест.
  */
+const SERVER_OFFICIAL_VERIFIER_KEY = 'MBJPyBGmWyCMHL8RkNk/Wmi3UgzDmqz3ZcLLUfwGwXw=';
 const OFFICIAL_VERIFIER_KEYS = Object.freeze([
+  SERVER_OFFICIAL_VERIFIER_KEY,
   'mhew8W95ET6owjdkGJFFtcDUu9JZNk11gJYpeTOopDM=',
 ]);
 
@@ -122,13 +117,13 @@ function grantedUsername(raw, expectedDid, keys = OFFICIAL_VERIFIER_KEYS) {
     if (!ok) continue;
     // Подпись настоящая: дальше по списку идти незачем, нагрузка одна и та же
     // и другим ключом другого не скажет.
-    return readClaim(grant.payload, expectedDid);
+    return readClaim(grant.payload, expectedDid, keyB64);
   }
   return null;
 }
 
 /** Разбор проверенной нагрузки. Неизвестная версия или вид — отказ. */
-function readClaim(payloadText, expectedDid) {
+function readClaim(payloadText, expectedDid, issuerKey) {
   let payload;
   try {
     payload = JSON.parse(payloadText);
@@ -136,14 +131,27 @@ function readClaim(payloadText, expectedDid) {
     return null;
   }
   if (!payload || typeof payload !== 'object') return null;
-  if (payload.v !== 1 || payload.kind !== 'official') return null;
+  if (!validGrantPolicy(payload, issuerKey) || payload.kind !== 'official') return null;
   if (payload.did !== expectedDid) return null;
   if (typeof payload.username !== 'string') return null;
   const username = payload.username.trim().replace(/^@+/, '').toLowerCase();
   return /^[a-z0-9_]{1,32}$/.test(username) ? username : null;
 }
 
+const MAX_GRANT_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+function validGrantPolicy(payload, issuerKey, now = Date.now()) {
+  if (payload.v === 1) return issuerKey !== SERVER_OFFICIAL_VERIFIER_KEY;
+  if (payload.v !== 2) return false;
+  const { issuedAt, expiresAt } = payload;
+  return Number.isSafeInteger(issuedAt) && issuedAt > 0 && issuedAt <= now + 120000
+    && Number.isSafeInteger(expiresAt) && expiresAt > now && expiresAt > issuedAt
+    && expiresAt - issuedAt <= MAX_GRANT_LIFETIME_MS;
+}
+
 module.exports = {
+  SERVER_OFFICIAL_VERIFIER_KEY,
+  MAX_GRANT_LIFETIME_MS,
+  validGrantPolicy,
   OFFICIAL_VERIFIER_KEYS,
   MAX_GRANT_LEN,
   base58Encode,
