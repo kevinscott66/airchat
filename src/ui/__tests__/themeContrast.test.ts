@@ -2111,12 +2111,13 @@ describe('профиль, выбор профиля и подтверждающ�
     expect(contrast('#666666', darkColors.surface)).toBeLessThan(3.5);
   });
 
-  it('фирменный голубой X не читался на светлой странице как есть', () => {
-    expect(contrast(BRAND_X, lightColors.background)).toBeLessThan(4.5);
+  it('прежний голубой Twitter не читался на светлой странице', () => {
+    expect(contrast('#1da1f2', lightColors.background)).toBeLessThan(4.5);
   });
 
-  it('в тёмной теме фирменный цвет X уже проходит и остаётся собой', () => {
-    expect(accentOnFill(BRAND_X, darkColors.background, darkColors.accent).toLowerCase()).toBe(BRAND_X);
+  it('чёрный X сохраняется в светлой теме и адаптируется в тёмной', () => {
+    expect(accentOnFill(BRAND_X, lightColors.background, lightColors.accent).toLowerCase()).toBe(BRAND_X);
+    expect(contrast(accentOnFill(BRAND_X, darkColors.background, darkColors.accent), darkColors.background)).toBeGreaterThanOrEqual(4.5);
   });
 });
 

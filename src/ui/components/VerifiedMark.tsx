@@ -23,17 +23,33 @@ import { useColors } from '../ThemeContext';
  * ничего не делает по нажатию. Для чтения с экрана у него есть подпись —
  * иначе слепой человек не узнал бы об официальности вовсе.
  */
+export function useVerificationAlive(expiresAt?: number): boolean {
+  const [alive, setAlive] = React.useState(() => expiresAt === undefined || (Number.isSafeInteger(expiresAt) && expiresAt > Date.now()));
+  React.useEffect(() => {
+    const valid = expiresAt === undefined || (Number.isSafeInteger(expiresAt) && expiresAt > Date.now());
+    setAlive(valid);
+    if (!valid || expiresAt === undefined) return;
+    const timer = setTimeout(() => setAlive(false), Math.min(expiresAt - Date.now(), 2_147_483_647));
+    return () => clearTimeout(timer);
+  }, [expiresAt]);
+  return alive && (expiresAt === undefined || expiresAt > Date.now());
+}
+
 export function VerifiedMark({
   size = 14,
+  expiresAt,
   label,
   style,
 }: {
   size?: number;
+  expiresAt?: number;
   /** Что произносит озвучка. Текст даёт экран: в разных местах он разный. */
   label: string;
   style?: React.ComponentProps<typeof View>['style'];
-}): React.ReactElement {
+}): React.ReactElement | null {
   const colors = useColors();
+  const alive = useVerificationAlive(expiresAt);
+  if (!alive) return null;
   return (
     <View style={[styles.wrap, style]} accessible accessibilityLabel={label}>
       <Ionicons name="checkmark-circle" size={size} color={colors.accent} />

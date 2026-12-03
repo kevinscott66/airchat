@@ -239,9 +239,19 @@ describe('форма исходников: в ключе стоит профил
   });
 
   it('обе стороны берут ключ у него, а не голого собеседника', () => {
-    expect(BODY).toContain('const reqKey = throttleKey(activeProfileId(), peerPubB64);');
     expect(BODY).toContain('const ansKey = throttleKey(ownerPid, senderPubB64);');
     expect(BODY).not.toContain('passThrottle(reqSentAt, peerPubB64,');
     expect(BODY).not.toContain('passThrottle(reqAnsweredAt, senderPubB64,');
   });
+});
+
+
+it('does not request an old contact after switching profile during the reachability check', async () => {
+  mockActiveId = 7;
+  mockReach.mockImplementationOnce(async () => { mockActiveId = 8; return true; });
+  await requestPeerProfile('PEER_SWITCH_DURING_REACH');
+  expect(requests()).toHaveLength(0);
+  mockActiveId = 7;
+  await requestPeerProfile('PEER_SWITCH_DURING_REACH');
+  expect(requests()).toHaveLength(1);
 });

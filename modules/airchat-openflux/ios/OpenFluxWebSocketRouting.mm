@@ -44,6 +44,7 @@ API_AVAILABLE(ios(17.0))
 
 /// Адрес SOCKS5 ядра. Ставится сразу после создания и до -open.
 - (void)routeThroughSocksHost:(NSString *)host port:(NSString *)port;
+- (NSInteger)ofHandshakeStatus;
 
 @end
 
@@ -362,6 +363,11 @@ API_AVAILABLE(ios(17.0))
 {
 }
 
+- (NSInteger)ofHandshakeStatus
+{
+  return [_ofTask.response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)_ofTask.response).statusCode : 0;
+}
+
 #pragma mark - делегат сессии
 
 - (void)URLSession:(NSURLSession *)session
@@ -372,6 +378,7 @@ API_AVAILABLE(ios(17.0))
   _ofProtocol = [protocol copy];
   [_ofLock unlock];
   [self ofSetState:SR_OPEN];
+  os_log(OpenFluxWebSocketLog(), "did_open actual SR replacement status=%ld", (long)[self ofHandshakeStatus]);
 
   [self ofDispatchToDelegate:^(id<SRWebSocketDelegate> delegate, SRWebSocket *socket) {
     if ([delegate respondsToSelector:@selector(webSocketDidOpen:)]) {
@@ -474,19 +481,9 @@ API_AVAILABLE(ios(17.0))
 
 @end
 
-#pragma mark - установка слоя
-
-void AirChatOpenFluxInstallWebSocketProvider(AirChatOpenFluxSocksEndpointProvider provider)
+API_AVAILABLE(ios(17.0))
+static SRWebSocket *OpenFluxMakeProxiedSocket(NSURLRequest *request, NSString *endpoint)
 {
-  if (provider == nil) {
-    return;
-  }
-  if (@available(iOS 17.0, *)) {
-    // Своего состояния у слоя нет: React Native хранит блок в статической
-    // переменной (RCTWebSocketModule.mm) и спрашивает его на каждое открытие
-    // сокета, а туннель поднят или нет — решает Swift внутри блока.
-    RCTSetCustomSRWebSocketProvider(^SRWebSocket *(NSURLRequest *request) {
-      NSString *endpoint = provider();
       // Туннеля нет — возвращаем nil, и React Native создаст обычный
       // SRWebSocket. Это и есть гарантия, что при выключенном туннеле ничего
       // не изменилось: наш код в этой ветке не участвует.
@@ -522,6 +519,82 @@ void AirChatOpenFluxInstallWebSocketProvider(AirChatOpenFluxSocksEndpointProvide
                                                 securityPolicy:[SRSecurityPolicy defaultPolicy]];
       [socket routeThroughSocksHost:host port:port];
       return socket;
+
+}
+
+#pragma mark - установка слоя
+
+void AirChatOpenFluxInstallWebSocketProvider(AirChatOpenFluxSocksEndpointProvider provider)
+{
+  if (provider == nil) {
+    return;
+  }
+  if (@available(iOS 17.0, *)) {
+    // Своего состояния у слоя нет: React Native хранит блок в статической
+    // переменной (RCTWebSocketModule.mm) и спрашивает его на каждое открытие
+    // сокета, а туннель поднят или нет — решает Swift внутри блока.
+    RCTSetCustomSRWebSocketProvider(^SRWebSocket *(NSURLRequest *request) {
+      return OpenFluxMakeProxiedSocket(request, provider());
     });
   }
+}
+
+
+// Operator acceptance uses the exact same constructor as the RN provider.
+API_AVAILABLE(ios(17.0))
+@interface OpenFluxWebSocketAcceptance : NSObject <SRWebSocketDelegate>
+@property(nonatomic, strong) OpenFluxProxiedWebSocket *socket;
+@property(nonatomic, copy) void (^completion)(NSDictionary *);
+@property(nonatomic, strong) NSDate *started;
+@property(nonatomic) BOOL opened;
+@property(nonatomic) BOOL done;
+- (void)finish:(NSDictionary *)fields;
+@end
+static NSMutableSet *OpenFluxAcceptanceDelegates;
+@implementation OpenFluxWebSocketAcceptance
+- (void)finish:(NSDictionary *)fields {
+  if (self.done) return;
+  self.done = YES;
+  NSMutableDictionary *result = [fields mutableCopy];
+  result[@"didOpen"] = @(self.opened);
+  result[@"status"] = @([self.socket ofHandshakeStatus]);
+  result[@"class"] = NSStringFromClass(self.socket.class);
+  result[@"elapsedMs"] = @(-[self.started timeIntervalSinceNow] * 1000);
+  self.socket.delegate = nil;
+  [self.socket close];
+  void (^callback)(NSDictionary *) = self.completion;
+  self.completion = nil;
+  [OpenFluxAcceptanceDelegates removeObject:self];
+  if (callback) callback(result);
+}
+- (void)webSocketDidOpen:(SRWebSocket *)socket { self.opened = YES; }
+- (void)webSocket:(SRWebSocket *)socket didReceiveMessage:(id)message {
+  NSData *data = [message isKindOfClass:[NSString class]] ? [message dataUsingEncoding:NSUTF8StringEncoding] : message;
+  NSDictionary *object = [data isKindOfClass:[NSData class]] ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+  [self finish:@{@"ok": @([object isKindOfClass:[NSDictionary class]] && [object[@"event"] isEqual:@"open"])}];
+}
+- (void)webSocket:(SRWebSocket *)socket didReceiveMessageWithString:(NSString *)string { [self webSocket:socket didReceiveMessage:string]; }
+- (void)webSocket:(SRWebSocket *)socket didFailWithError:(NSError *)error { [self finish:@{@"ok": @NO, @"domain": error.domain ?: @"", @"code": @(error.code)}]; }
+- (void)webSocket:(SRWebSocket *)socket didCloseWithCode:(NSInteger)code reason:(NSString *)reason wasClean:(BOOL)clean { [self finish:@{@"ok": @NO, @"closeCode": @(code)}]; }
+@end
+
+void AirChatOpenFluxRunWebSocketAcceptance(NSString *endpoint, NSString *topic, void (^completion)(NSDictionary *)) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (@available(iOS 17.0, *)) {
+      if (!OpenFluxAcceptanceDelegates) OpenFluxAcceptanceDelegates = [NSMutableSet set];
+      OpenFluxWebSocketAcceptance *probe = [OpenFluxWebSocketAcceptance new];
+      probe.started = [NSDate date]; probe.completion = completion;
+      NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"wss://ntfy.sh/%@/ws", topic]];
+      @try {
+        probe.socket = (OpenFluxProxiedWebSocket *)OpenFluxMakeProxiedSocket([NSURLRequest requestWithURL:url], endpoint);
+        if (!probe.socket) { completion(@{@"ok": @NO, @"factoryMissing": @YES}); return; }
+        [OpenFluxAcceptanceDelegates addObject:probe];
+        probe.socket.delegate = probe;
+        probe.socket.delegateOperationQueue = nil;
+        probe.socket.delegateDispatchQueue = dispatch_get_main_queue();
+        [probe.socket open];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [probe finish:@{@"ok": @NO, @"timeout": @YES}]; });
+      } @catch (NSException *exception) { [probe finish:@{@"ok": @NO, @"factoryException": @YES}]; }
+    } else { completion(@{@"ok": @NO, @"unsupported": @YES}); }
+  });
 }

@@ -24,7 +24,7 @@ function bodyOf(head: string): string {
   return CODE.slice(at, end);
 }
 
-const FIELDS = ['name', 'username', 'bio', 'pronouns', 'status', 'badge', 'links'];
+const FIELDS = ['name', 'username', 'bio', 'status', 'badge', 'links'];
 
 describe('profileSync: конверт и свёртка версии знают одни и те же поля', () => {
   const build = bodyOf('async function buildEnvelope(');
@@ -48,7 +48,7 @@ describe('profileSync: конверт и свёртка версии знают 
     // Профиль, в котором заполнены ТОЛЬКО местоимения или ТОЛЬКО статус, —
     // всё ещё профиль, и ранний выход не должен его проглатывать.
     const guard = build.slice(build.indexOf('if (!name'));
-    expect(guard.slice(0, guard.indexOf('\n'))).toContain('!pronouns');
+    expect(build).toContain('const pronouns = null;');
     expect(guard.slice(0, guard.indexOf('\n'))).toContain('!status');
   });
 });

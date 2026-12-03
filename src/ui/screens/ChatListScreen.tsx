@@ -347,7 +347,7 @@ function ConvRowImpl({
               {item.displayName}
             </Text>
             {item.verified === 'official' ? (
-              <VerifiedMark size={14} label="Официальный аккаунт" />
+              <VerifiedMark size={14} expiresAt={item.verifiedUntil} label="Официальный аккаунт" />
             ) : null}
           </View>
           <View style={rowStyles.timeRow}>

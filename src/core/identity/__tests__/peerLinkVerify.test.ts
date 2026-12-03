@@ -38,6 +38,13 @@ beforeEach(() => {
 });
 
 describe('peerLinkVerify', () => {
+  it('a forged administrative signature cannot relabel a valid platform proof', async () => {
+    const forged = { ...link, a: '{"payload":"forged","signature":"forged"}' };
+    const result = await verifyPeerLink(PEER, forged, 'founder');
+    expect(result).toEqual({ ok: true, verifiedAt: expect.any(Number) });
+    const { peerLinkVerifiedAtTry } = await import('../peerLinkVerify');
+    expect(await peerLinkVerifiedAtTry(PEER, forged, 'founder')).toEqual({ at: expect.any(Number) });
+  });
   it('до нажатия ответа нет и в сеть никто не ходит', async () => {
     expect(await peerLinkVerifiedAt(PEER, link)).toBeNull();
     expect(mockCheck).not.toHaveBeenCalled();

@@ -54,3 +54,31 @@ and client/exit interoperability checks. A running local SOCKS listener does not
 prove a carrier handshake or an exit round trip. Compare the native build and
 effective saved document against the active exit before attributing an outage
 to the core version; never print document URLs or copy account sessions.
+
+## Additional official profile — local preparation, 2026-12-02
+
+An optional `official` transport/profile is prepared beside the legacy Yandex path.
+Settings offer an explicit profile import and an explicit return to the existing
+Yandex configuration. The original document value is retained. The controller
+passes the profile to both native platforms and does not open the legacy Yandex
+session browser for it. No installed app or saved device setting was changed.
+
+Profile content is never logged. The total serialized override's UTF-8 size is
+checked before writing, so a large escaped profile cannot make all saved settings
+unreadable. Both iOS and Android use the existing native C ABI. The iOS pod links
+libresolv, as required by the Go network resolver. The official source pin,
+conservative MTU and remaining provider/PHP limits are described in the
+[bridge](../../programs/OpenFlux/docs/official-profile-bridge.md). Source preparation
+is not signed-device delivery; existing account/certificate recovery gates remain.
+
+### Profile admission — 2026-12-02
+
+An explicit profile change now preflights strict SOCKS HTTPS before committing
+settings and restores the previous runtime on failure. Generation checks prevent
+stale work from re-enabling a disabled/replaced candidate. This is connection
+admission, not proof of own-account message delivery. Native iOS packaging, types,
+lint and60targeted tests passed. A separate private Direct node/profile is prepared;
+installed-app use is still blocked by AC-51 revoked old signing/account access.
+Fresh encrypted data backup is preserved. No AirChat reinstall, account reset or
+certificate migration was performed. Exact private status/evidence/next gate:
+/Users/dobropalm/programs/ai-agents-ops/openflux-apps-20261202/RESULT.md.

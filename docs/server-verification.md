@@ -91,3 +91,19 @@ service environment, and verify health/ordinary signed sync. Preserve the issuer
 key, approvals and audit. Removing the lookup endpoint does not invalidate already
 issued signatures; use signed revocations and allow their lifetime to elapse when
 withdrawing authority.
+
+## Accepted installation — 2026-12-03
+
+The owner approved `3cca8775c058dffd638350514e439af1cee27e59`. Its verification
+changes were applied to the existing production release, preserving that release's
+other routes and database implementation. The complete checkout's startup file
+also depended on unrelated unreleased changes, so it was not used for the final
+installation. The compatible artifact was independently reconstructed from the
+four approved edit blocks and tested with the actual production modules.
+
+Public HTTPS lookup and client signature validation passed. Official owner and X
+link statements were issued for the migrated founder profile; the existing valid
+legacy badge remains usable. Daily renewal is enabled. The web account cannot
+read the issuer or private policy. Native Recovery1094 received the signed X
+attestation. Exact protected deployment/rollback and device evidence are linked
+from `CURRENT_STATE.md`; keys and account backups stay outside Git.

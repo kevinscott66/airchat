@@ -93,7 +93,7 @@ mkdir -p "$(dirname "$OUT_SO")" "$(dirname "$OUT_H")"
 # Собираем во временный каталог и только потом переносим: оборванная сборка не
 # должна оставить в модуле обрубок, который Gradle примет за готовое ядро.
 TMP_DIR="$(mktemp -d)"
-cleanup() { rm -rf "$TMP_DIR"; }
+cleanup() { mv "$TMP_DIR" "$HOME/.Trash/airchat-openflux-android-build-$(date +%Y%m%d-%H%M%S)-$$"; }
 trap cleanup EXIT
 
 echo "OpenFlux: сборка arm64-v8a…"

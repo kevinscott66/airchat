@@ -461,6 +461,7 @@ export function UserProfilePeek({
             pronouns: normalizeOwnPronouns(pronouns?.text ?? null) || null,
             status: normalizeOwnStatus(status?.text ?? null) || null,
             verified: !!claim && !!uname && claim.username === uname,
+            verifiedUntil: claim?.expiresAt,
             links: links === 'unreadable' ? null : links,
           });
           const unread: OwnPeekFieldName[] = [];
@@ -562,6 +563,7 @@ export function UserProfilePeek({
             pronouns: contact.pronouns,
             peerStatus: contact.peerStatus,
             verified: contact.verified === 'official',
+            verifiedUntil: contact.verifiedUntil,
             // v4.32.671: привязанные учётные записи не передавались сюда
             // вовсе. Приём их разбирал (v4.32.575), адресная книга хранила,
             // модель карточки читала `contact.links` — а место вызова его не
@@ -1221,7 +1223,7 @@ export function UserProfilePeek({
                           @{identity.username}
                         </Text>
                         {identity.verified ? (
-                          <VerifiedMark size={15} label="Официальный аккаунт" />
+                          <VerifiedMark size={15} expiresAt={identity.verifiedUntil} label="Официальный аккаунт" />
                         ) : null}
                       </View>
                     ) : null}
@@ -1268,11 +1270,6 @@ export function UserProfilePeek({
                         {ownUnreadNote}
                       </Text>
                     ) : null}
-                    {identity.pronouns ? (
-                      <Text style={[styles.pronouns, { color: colors.textSecondary }]} numberOfLines={1}>
-                        {identity.pronouns}
-                      </Text>
-                    ) : null}
                     {identity.status ? (
                       <Text style={[styles.status, { color: colors.text }]} numberOfLines={2}>
                         {identity.status}
@@ -1297,6 +1294,7 @@ export function UserProfilePeek({
                         лежит доказательство, а не то, что оно верное. */}
                     <ProfileLinksRow
                       links={identity.links}
+                      username={identity.username}
                       peerPubB64={resolved?.pubB64 ?? ''}
                       isSelf={isSelf}
                     />
@@ -1643,11 +1641,6 @@ const styles = StyleSheet.create({
     fontSize: font.sm,
     textAlign: 'center',
     marginTop: spacing.xs,
-  },
-  pronouns: {
-    fontSize: font.xs,
-    textAlign: 'center',
-    marginTop: 2,
   },
   status: {
     fontSize: font.sm,

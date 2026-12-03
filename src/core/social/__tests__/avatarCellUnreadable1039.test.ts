@@ -103,7 +103,7 @@ jest.mock('../messaging', () => ({
   }),
 }));
 
-let mockContacts: { peerPublicKey: string }[] = [];
+let mockContacts: { peerPublicKey: string; profileTs?: number }[] = [];
 jest.mock('../contacts', () => ({
   listContactsFor: async () => mockContacts,
   setPeerProfileForChecked: async () => 'applied',
@@ -167,7 +167,7 @@ beforeEach(() => {
   mockFiles = { [URI]: FACE };
   mockKv = { [STAMP_KEY]: String(REAL_STAMP) };
   mockSent = [];
-  mockContacts = [{ peerPublicKey: PEER }];
+  mockContacts = [{ peerPublicKey: PEER, profileTs: 1 }];
 });
 
 describe('чтение снимка исходом', () => {

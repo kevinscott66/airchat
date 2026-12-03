@@ -232,7 +232,7 @@ describe('выход наружу остался единственным', () =
 
   it('ссылки соцсетей в профиле больше не уходят без перехвата', () => {
     const profile = read('ui/screens/ProfileScreen.tsx');
-    expect(profile).toContain("openExternal(`https://twitter.com/${twitterHandle}`, 'profile_twitter')");
+    expect(profile).toContain("openExternal(`https://x.com/${twitterHandle}`, 'profile_twitter')");
     expect(profile).toContain("openExternal(`https://github.com/${githubHandle}`, 'profile_github')");
   });
 

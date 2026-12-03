@@ -44,7 +44,7 @@
 import { publicIdFor } from './publicId';
 import { publicKeyFromB64 } from '../crypto/pubKeyFormat';
 import { verifySignedJson } from '../crypto/signature';
-import { OFFICIAL_VERIFIER_KEYS } from './officialKeys';
+import { OFFICIAL_VERIFIER_KEYS, SERVER_OFFICIAL_VERIFIER_KEY } from './officialKeys';
 import { normalizeUsername } from './username';
 import { decodeGrant, type VerifiedBadge } from './verificationGrant';
 
@@ -53,7 +53,7 @@ export { decodeGrant, encodeGrant, MAX_GRANT_LEN } from './verificationGrant';
 export type { VerificationGrant, VerifiedBadge } from './verificationGrant';
 
 /** Что подписано. Читается только после проверки подписи. */
-export type VerificationClaim = { badge: VerifiedBadge; username: string; issuedAt: number };
+export type VerificationClaim = { badge: VerifiedBadge; username: string; issuedAt: number; expiresAt?: number };
 
 /**
  * Проверить бумагу и узнать, что именно она подтверждает.
@@ -81,7 +81,7 @@ export async function readGrant(
     if (!pk) continue;
     const payload = await verifySignedJson(pk, grant);
     if (!payload) continue;
-    const claim = readClaim(payload);
+    const claim = readClaim(payload, keyB64);
     // Подпись настоящая, но выдана другому аккаунту — дальше по списку ключей
     // идти незачем: нагрузка одна и та же, и другой ключ её не переименует.
     if (!claim || payload.did !== did) return null;
@@ -95,15 +95,24 @@ export async function readGrant(
 }
 
 /** Разбор проверенной нагрузки. Форма строгая: неизвестная версия — отказ. */
-function readClaim(payload: Record<string, unknown>): VerificationClaim | null {
-  if (payload.v !== 1) return null;
+function readClaim(payload: Record<string, unknown>, issuerKey: string): VerificationClaim | null {
+  const now = Date.now();
+  if (payload.v === 1) {
+    if (issuerKey === SERVER_OFFICIAL_VERIFIER_KEY) return null;
+  } else if (payload.v === 2) {
+    const issued = payload.issuedAt;
+    const expires = payload.expiresAt;
+    if (typeof issued !== 'number' || !Number.isSafeInteger(issued) || issued <= 0 || issued > now + 120_000
+      || typeof expires !== 'number' || !Number.isSafeInteger(expires) || expires <= now || expires <= issued
+      || expires - issued > 7 * 24 * 60 * 60 * 1000) return null;
+  } else return null;
   if (payload.kind !== 'official') return null;
   const username = normalizeUsername(payload.username);
   if (!username) return null;
   const issuedAt = typeof payload.issuedAt === 'number' && Number.isFinite(payload.issuedAt)
     ? payload.issuedAt
     : 0;
-  return { badge: 'official', username, issuedAt };
+  return { badge: 'official', username, issuedAt, ...(payload.v === 2 ? { expiresAt: payload.expiresAt as number } : {}) };
 }
 
 /**
@@ -123,4 +132,56 @@ export async function badgeFor(
   if (!name) return null;
   const claim = await readGrant(raw, did);
   return claim && claim.username === name ? claim.badge : null;
+}
+
+
+/** Server-only authority, checked independently of any unsigned source label. */
+async function readServerEnvelope(raw: unknown, did: string): Promise<Record<string, unknown> | null> {
+  const envelope = decodeGrant(raw);
+  const key = publicKeyFromB64(SERVER_OFFICIAL_VERIFIER_KEY);
+  if (!envelope || !key) return null;
+  const value = await verifySignedJson(key, envelope);
+  if (!value || value.v !== 2 || value.did !== did) return null;
+  // Reuse the exact bounded lifetime policy, without accepting another kind as a badge.
+  const window = readClaim({ ...value, kind: 'official' }, SERVER_OFFICIAL_VERIFIER_KEY);
+  return window ? value : null;
+}
+
+export async function readServerIssuedGrant(raw: unknown, did: string): Promise<VerificationClaim | null> {
+  const value = await readServerEnvelope(raw, did);
+  return value?.kind === 'official' ? readClaim(value, SERVER_OFFICIAL_VERIFIER_KEY) : null;
+}
+
+export async function readServerRevocation(raw: unknown, did: string): Promise<{ username: string; revokedAt: number } | null> {
+  const value = await readServerEnvelope(raw, did);
+  if (value?.kind !== 'official_revocation' || !Number.isSafeInteger(value.revokedAt)
+    || Number(value.revokedAt) <= 0 || Number(value.revokedAt) > Number(value.issuedAt)) return null;
+  const username = normalizeUsername(value.username);
+  return username ? { username, revokedAt: Number(value.revokedAt) } : null;
+}
+
+export async function readServerSocialAttestation(
+  raw: unknown, did: string, username: string | null | undefined,
+  platform: import('./linkPlatform').LinkPlatform, handle: string,
+): Promise<{ issuedAt: number; expiresAt: number } | null> {
+  const value = await readServerEnvelope(raw, did);
+  if (value?.kind !== 'social_link' || normalizeUsername(value.username) !== normalizeUsername(username)
+    || !normalizeUsername(username) || value.platform !== platform) return null;
+  const { normalizeHandle, sameHandle } = await import('./linkPlatform');
+  const expected = normalizeHandle(platform, handle);
+  const signedHandle = normalizeHandle(platform, value.handle);
+  if (!expected || !signedHandle || !sameHandle(expected, signedHandle)) return null;
+  return { issuedAt: Number(value.issuedAt), expiresAt: Number(value.expiresAt) };
+}
+
+
+export async function readServerSocialRevocation(
+  raw: unknown, did: string, username: string, platform: import('./linkPlatform').LinkPlatform,
+): Promise<{ handle: string; revokedAt: number } | null> {
+  const value = await readServerEnvelope(raw, did);
+  if (value?.kind !== 'social_link_revocation' || value.platform !== platform || normalizeUsername(value.username) !== normalizeUsername(username)
+    || !Number.isSafeInteger(value.revokedAt) || Number(value.revokedAt) <= 0 || Number(value.revokedAt) > Number(value.issuedAt)) return null;
+  const { normalizeHandle } = await import('./linkPlatform');
+  const handle = normalizeHandle(platform, value.handle);
+  return handle ? { handle, revokedAt: Number(value.revokedAt) } : null;
 }

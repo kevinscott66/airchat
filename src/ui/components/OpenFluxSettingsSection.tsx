@@ -21,7 +21,7 @@
  * выключили осознанно, возвращался бы при каждом запуске.
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { AppSwitch } from './AppSwitch';
@@ -33,6 +33,7 @@ import { userErrorText } from './userErrorText';
 import { getConfigSync, loadConfig, saveConfigOverride, type AppConfig } from '../../core/config';
 import { restartInternetTransport } from '../../core/transport/internet/restartInternetTransport';
 import {
+  applyOpenFluxProfile,
   enableOpenFluxTunnelStats,
   getOpenFluxHttpLayerActive,
   getOpenFluxRunning,
@@ -89,6 +90,9 @@ export type OpenFluxSettingsSectionProps = {
 
 export function OpenFluxSettingsSection({ devMode = false }: OpenFluxSettingsSectionProps = {}): React.ReactElement {
   const [enabled, setEnabled] = useState(false);
+  const [profile, setProfile] = useState('');
+  const [profileMode, setProfileMode] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
   const [status, setStatus] = useState<OpenFluxUiStatus>('off');
   /**
    * v4.32.1058: состояние ядра прочитать не удалось.
@@ -111,6 +115,8 @@ export function OpenFluxSettingsSection({ devMode = false }: OpenFluxSettingsSec
       const cfg = await loadConfig();
       if (!alive) return;
       setEnabled(!!cfg.openflux?.enabled);
+      setProfile(cfg.openflux?.profileJSON ?? '');
+      setProfileMode(cfg.openflux?.transport === 'official');
       // v4.32.1058: `null` — спросить не удалось, а не «ядро погашено».
       // `catch` тут стоял зря: обёртка свой отказ гасила внутри себя.
       const live = await getOpenFluxRunning();
@@ -249,6 +255,33 @@ export function OpenFluxSettingsSection({ devMode = false }: OpenFluxSettingsSec
     },
     [persist, restartTransport],
   );
+
+  const applyProfile = useCallback(async (official: boolean) => {
+    const value = profile.trim();
+    if (official && (!value || value.length > 256 * 1024 || !(value.startsWith('openflux://') || value.startsWith('{')))) {
+      showError('Вставьте ссылку openflux:// или JSON-профиль выходной ноды');
+      return;
+    }
+    setBusy(true);
+    try {
+      const previous = await loadConfig();
+      const base = previous.openflux;
+      const candidate = { ...previous, openflux: {
+        ...base!, transport: official ? 'official' as const : 'yandex' as const,
+        profileJSON: official ? value : base?.profileJSON,
+      } };
+      const next = await applyOpenFluxProfile(previous, candidate, async (accepted) =>
+        saveConfigOverride({ openflux: accepted.openflux } as Partial<AppConfig>));
+      const cfg = await loadConfig();
+      setProfileMode(official);
+      setStatus(next);
+      setSocks(await getOpenFluxSocksAddr());
+      await restartTransport(cfg);
+      showSuccess('Канал проверен по HTTPS и сохранён. Проверьте отправку и получение сообщения');
+    } catch (e) {
+      showError(userErrorText(e, 'Не удалось сохранить профиль'));
+    } finally { setBusy(false); }
+  }, [profile, restartTransport]);
 
   const retryBtn = useAsyncButton(async () => {
     const cfg = await loadConfig();
@@ -389,6 +422,21 @@ export function OpenFluxSettingsSection({ devMode = false }: OpenFluxSettingsSec
         не подтверждает, что связь работает.
       </Text>
       <View style={styles.card}>
+        <Text style={styles.proofLine}>{profileMode ? 'Профиль OpenFlux' : 'Текущий канал Яндекса'}</Text>
+        <Pressable accessibilityRole="button" disabled={busy} onPress={() => setShowProfile(!showProfile)} style={styles.retryBtn}>
+          <Text style={styles.retryText}>{showProfile ? 'Скрыть настройку канала' : 'Настроить другой канал'}</Text>
+        </Pressable>
+        {showProfile && <View style={styles.proof}>
+          <Text style={styles.proofNote}>Яндекс, Volga, Доски, Mail.ru, CupsOnline, Avito, Телемост, MAX и Direct. Вставьте профиль совместимой ноды; её приоритеты управляют переключением каналов.</Text>
+          <TextInput value={profile} onChangeText={setProfile} secureTextEntry autoCapitalize="none" autoCorrect={false}
+            editable={!busy} accessibilityLabel="Профиль ноды OpenFlux" placeholder="openflux:// или JSON-профиль" style={[styles.proofLine, { minHeight: 44 }]} />
+          <Pressable accessibilityRole="button" disabled={busy} style={styles.retryBtn} onPress={() => { void applyProfile(true); }}>
+            <Text style={styles.retryText}>Применить профиль</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" disabled={busy} style={styles.retryBtn} onPress={() => { void applyProfile(false); }}>
+            <Text style={styles.retryText}>Использовать текущий Яндекс</Text>
+          </Pressable>
+        </View>}
         <View style={styles.switchRow}>
           <Text style={styles.switchLabel}>Вести трафик в обход ограничений</Text>
           <AppSwitch

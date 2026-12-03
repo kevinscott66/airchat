@@ -223,3 +223,20 @@ describe('форма исходников: прежний файл отодви�
     expect(load).toContain('const read = await readConfigOverride();');
   });
 });
+
+
+describe('serialized override byte limit', () => {
+  it('rejects a large escaped profile before writing and preserves all previous settings', async () => {
+    fsMock.__files[URI] = EXISTING;
+    await expect(saveConfigOverride({ openflux: { profileJSON: JSON.stringify({ padding: 'x'.repeat(262000) }) } as never })).rejects.toThrow('слишком большие');
+    expect(mockWrites).toBe(0);
+    expect(fsMock.__files[URI]).toBe(EXISTING);
+    await expect(saveConfigOverride({ vpn: { uuid: 'still-writable' } as never })).resolves.toBeDefined();
+  });
+  it('counts UTF8 bytes rather than JS characters', async () => {
+    fsMock.__files[URI] = EXISTING;
+    await expect(saveConfigOverride({ openflux: { profileJSON: 'я'.repeat(140000) } as never })).rejects.toThrow('слишком большие');
+    expect(mockWrites).toBe(0);
+    expect(fsMock.__files[URI]).toBe(EXISTING);
+  });
+});

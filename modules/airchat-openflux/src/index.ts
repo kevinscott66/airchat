@@ -28,9 +28,9 @@
 import { requireOptionalNativeModule } from 'expo-modules-core';
 
 export type OpenFluxStartOptions = {
-  /** Транспорт ядра. Сейчас поддержан только 'yandex'. */
+  /** Транспорт ядра. 'yandex' сохраняет текущую сессию; 'official' принимает профиль ноды. */
   transport: string;
-  /** Ссылка на документ Яндекса (старый редактор, доступ на запись). */
+  /** Ссылка на документ; для official — JSON или openflux:// профиль. */
   docUrl: string;
   /** Где повесить локальный SOCKS5. Порт 0 — ядро займёт свободный. */
   socksAddr: string;
@@ -39,6 +39,8 @@ export type OpenFluxStartOptions = {
 };
 
 export type AirChatOpenFluxNative = {
+  /** Strict HTTPS preflight through the core SOCKS; no direct fallback. */
+  verifyHTTPS?: () => Promise<boolean>;
   authorizeSession?: (document: string, renew: boolean) => Promise<boolean>;
   isSupported: () => Promise<boolean>;
   /**

@@ -596,6 +596,12 @@ async function applyPulledMutation(mnemonic: string, mutation: SyncMutation): Pr
       if (!(await importSyncProfileSetting(entity.value, mutation.ownerProfileId))) {
         throw new Error('Некорректная настройка профиля.');
       }
+      if ((entity.value as { k?: unknown }).k === 'account_created_at') {
+        const { kvGetSecret } = await import('../storage/local');
+        const { profileManager } = await import('../identity/profileManager');
+        const raw = await kvGetSecret(`p${mutation.ownerProfileId}:account_created_at`);
+        if (raw !== null) await profileManager.restoreCreationDate(mutation.ownerProfileId, Number(raw));
+      }
       break;
     case 'group':
       await applySyncGroup(entity.value as GroupBackupRow, mutation.ownerProfileId);

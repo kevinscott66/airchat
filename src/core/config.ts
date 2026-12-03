@@ -1,3 +1,4 @@
+import { Buffer } from 'buffer';
 import * as FileSystem from 'expo-file-system/legacy';
 import { bundledOpenFluxDocument, previousBundledOpenFluxDocuments } from './openFluxDocument';
 import { defaultBypassFlags } from './transport/bypass/defaults';
@@ -202,7 +203,9 @@ export type AppConfig = {
     /** Поднимать при запуске. По умолчанию да — ради сетей с белым списком. */
     autoStart: boolean;
     /** Транспорт ядра OpenFlux. Пока поддержан только документ Яндекса. */
-    transport: 'yandex';
+    transport: 'yandex' | 'official';
+    /** Device-local node profile or official openflux:// link. Never logged. */
+    profileJSON?: string;
     /** Ссылка на документ. Пустая — туннеля в сборке нет (см. выше). */
     docUrl: string;
     /** Локальный SOCKS5. 0 — пусть ядро само займёт свободный порт. */
@@ -809,6 +812,11 @@ export async function saveConfigOverride(patch: Partial<AppConfig>): Promise<App
     patch as Record<string, unknown>,
   ) as Partial<AppConfig>);
 
+  const serializedOverride = JSON.stringify(mergedOverride, null, 2);
+  if (Buffer.byteLength(serializedOverride, 'utf8') > 256 * 1024) {
+    throw new Error('Настройки слишком большие. Сократите профиль OpenFlux; прежние настройки сохранены');
+  }
+
   // v4.32.729: запись через временный файл. Прямая перезапись открывала файл
   // на усечение до того, как новое содержимое оказывалось на диске, и обрыв
   // оставлял обрывок JSON — то есть следующий запуск уходил на умолчания, а
@@ -818,7 +826,7 @@ export async function saveConfigOverride(patch: Partial<AppConfig>): Promise<App
   const previous = documentConfigOverridePreviousUri();
   let movedAside = false;
   try {
-    await FileSystem.writeAsStringAsync(temporary, JSON.stringify(mergedOverride, null, 2));
+    await FileSystem.writeAsStringAsync(temporary, serializedOverride);
     // v4.32.967: прежний файл отодвигаем, а не удаляем. Прежде здесь стояло
     // `deleteAsync(uri)` перед переносом — и между двумя строками на диске не
     // оставалось ни одной копии настроек. Отказ переноса (место кончилось,

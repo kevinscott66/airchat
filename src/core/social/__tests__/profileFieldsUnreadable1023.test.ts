@@ -89,7 +89,7 @@ jest.mock('../messaging', () => ({
   }),
 }));
 
-let mockContacts: { peerPublicKey: string }[] = [];
+let mockContacts: { peerPublicKey: string; profileTs?: number }[] = [];
 jest.mock('../contacts', () => ({
   listContactsFor: async () => mockContacts,
   setPeerProfileForChecked: async () => 'applied',
@@ -137,7 +137,7 @@ beforeEach(() => {
   mockCellFail = new Set();
   mockKv = { [STAMP_KEY]: String(REAL_STAMP) };
   mockSent = [];
-  mockContacts = [{ peerPublicKey: PEER }];
+  mockContacts = [{ peerPublicKey: PEER, profileTs: 1 }];
 });
 
 describe('нечитаемая ячейка — это не стёртое поле', () => {

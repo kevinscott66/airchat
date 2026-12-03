@@ -67,9 +67,14 @@ function socksAddrFor(cfg: AppConfig): string {
  * Ссылку кладёт переменная сборки, поэтому «нет ссылки» — обычное состояние
  * стороннего клона репозитория, а не поломка.
  */
+export function openFluxProfile(cfg: AppConfig): string {
+  const o = cfg.openflux;
+  return ((o?.transport === 'official' ? o.profileJSON : o?.docUrl) ?? '').trim();
+}
+
 export function openFluxConfigured(cfg: AppConfig): boolean {
   const o = cfg.openflux;
-  return !!o?.enabled && !!o.docUrl?.trim();
+  return !!o?.enabled && !!openFluxProfile(cfg);
 }
 
 /**
@@ -95,7 +100,7 @@ async function startForGeneration(
   const o = cfg.openflux;
   if (!o?.enabled) return 'off';
   if (!opts?.force && !o.autoStart) return 'off';
-  if (!o.docUrl?.trim()) {
+  if (!openFluxProfile(cfg)) {
     log.info('openflux_no_doc_url');
     return 'unconfigured';
   }
@@ -120,7 +125,7 @@ async function startForGeneration(
     try {
       const addr = await mod.start({
         transport: o.transport ?? 'yandex',
-        docUrl: o.docUrl.trim(),
+        docUrl: openFluxProfile(cfg),
         socksAddr: socksAddrFor(cfg),
         dns: o.dns ?? '1.1.1.1:53',
       });
@@ -348,7 +353,7 @@ export async function getOpenFluxTunnelStats(): Promise<OpenFluxTunnelStats | nu
 export async function retryOpenFlux(cfg: AppConfig, session?: { renew: boolean }): Promise<OpenFluxUiStatus> {
   const o = cfg.openflux;
   if (!o?.enabled) return 'off';
-  if (!o.docUrl?.trim()) return 'unconfigured';
+  if (!openFluxProfile(cfg)) return 'unconfigured';
   if (!openFluxAvailable()) return 'unsupported';
   const generation = ++lifecycleGeneration;
   const stopped = await withNativeLifecycle(async () => {
@@ -376,4 +381,32 @@ export async function retryOpenFlux(cfg: AppConfig, session?: { renew: boolean }
     if (i < max - 1) await new Promise((r) => setTimeout(r, delayMs));
   }
   return last;
+}
+
+/** Validate a candidate in memory before persisting its selected mode. */
+export async function applyOpenFluxProfile(
+  previous: AppConfig, candidate: AppConfig,
+  commit: (config: AppConfig) => Promise<unknown>,
+): Promise<OpenFluxUiStatus> {
+  const trial = { ...candidate, openflux: { ...candidate.openflux!, enabled: true } };
+  let owner = lifecycleGeneration + 1;
+  const started = await retryOpenFlux(trial);
+  try {
+    if (started !== 'on' || !AirChatOpenFlux?.verifyHTTPS || !(await AirChatOpenFlux.verifyHTTPS())) {
+      throw new Error('Проверка HTTPS через дополнительный канал не прошла');
+    }
+    if (owner !== lifecycleGeneration) throw new Error('Выбор канала изменился во время проверки');
+    if (!candidate.openflux?.enabled) {
+      ++owner;
+      if (!(await stopOpenFlux())) throw new Error('Не удалось завершить проверку канала');
+    }
+    if (owner !== lifecycleGeneration) throw new Error('Выбор канала изменился во время проверки');
+    await commit(candidate);
+    return candidate.openflux?.enabled ? 'on' : 'off';
+  } catch (error) {
+    if (owner === lifecycleGeneration) {
+      if (await stopOpenFlux()) await retryOpenFlux(previous);
+    }
+    throw error;
+  }
 }

@@ -94,7 +94,7 @@ echo "OpenFlux: минимальная iOS $MIN_IOS"
 # Собираем во временный каталог и только потом переносим: оборванная сборка не
 # должна оставить в модуле обрубок, который CocoaPods примет за готовое ядро.
 TMP_DIR="$(mktemp -d)"
-cleanup() { rm -rf "$TMP_DIR"; }
+cleanup() { mv "$TMP_DIR" "$HOME/.Trash/airchat-openflux-build-$(date +%Y%m%d-%H%M%S)-$$"; }
 trap cleanup EXIT
 
 # $1 — подкаталог сборки, $2 — имя SDK, $3 — target triple
@@ -185,7 +185,7 @@ xcodebuild -create-xcframework \
   -library "$TMP_DIR/sim/liboflux.a" \
   -output "$TMP_DIR/OpenFlux.xcframework" >/dev/null
 
-rm -rf "$OUT_XCF"
+if [[ -d "$OUT_XCF" ]]; then mv "$OUT_XCF" "$HOME/.Trash/AirChat-OpenFlux-$(date +%Y%m%d-%H%M%S)-$$.xcframework"; fi
 mkdir -p "$MODULE"
 mv -f "$TMP_DIR/OpenFlux.xcframework" "$OUT_XCF"
 

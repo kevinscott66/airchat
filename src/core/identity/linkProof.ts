@@ -391,28 +391,26 @@ export function proofStatementText(token: string, accountRef: string, platform: 
  * их можно, а вот выдавать за подтверждение имени — нет; это решает тот, кто
  * сверяет.
  */
-export type LinkRecord = { url: string; verifiedAt: number; h?: string };
+export type LinkRecord = { url: string; verifiedAt: number; h?: string; source?: 'airchat'; attestation?: string; expiresAt?: number };
 
 export function encodeLinkProofRecord(rec: LinkRecord): string {
-  return JSON.stringify(
-    rec.h ? { url: rec.url, verifiedAt: rec.verifiedAt, h: rec.h } : { url: rec.url, verifiedAt: rec.verifiedAt }
-  );
+  return JSON.stringify({ url: rec.url, verifiedAt: rec.verifiedAt, ...(rec.h ? { h: rec.h } : {}),
+    ...(rec.source === 'airchat' ? { source: rec.source, attestation: rec.attestation, expiresAt: rec.expiresAt } : {}) });
 }
 
 export function readLinkProofRecord(raw: unknown): LinkRecord | null {
-  if (typeof raw !== 'string' || raw.length === 0) return null;
-  let v: unknown;
-  try {
-    v = JSON.parse(raw);
-  } catch {
-    return null;
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 8192) return null;
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return null; }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (typeof row.url !== 'string' || !row.url || typeof row.verifiedAt !== 'number' || !Number.isFinite(row.verifiedAt) || row.verifiedAt <= 0) return null;
+  const h = typeof row.h === 'string' && row.h ? row.h : undefined;
+  if (row.source === 'airchat') {
+    if (!h || typeof row.attestation !== 'string' || row.attestation.length > 1024 || typeof row.expiresAt !== 'number' || !Number.isSafeInteger(row.expiresAt)) return null;
+    return { url: row.url, verifiedAt: row.verifiedAt, h, source: 'airchat', attestation: row.attestation, expiresAt: row.expiresAt };
   }
-  if (typeof v !== 'object' || v === null) return null;
-  const o = v as { url?: unknown; verifiedAt?: unknown; h?: unknown };
-  if (typeof o.url !== 'string' || o.url.length === 0) return null;
-  if (typeof o.verifiedAt !== 'number' || !Number.isFinite(o.verifiedAt) || o.verifiedAt <= 0) return null;
-  const h = typeof o.h === 'string' && o.h.length > 0 ? o.h : undefined;
-  return h ? { url: o.url, verifiedAt: o.verifiedAt, h } : { url: o.url, verifiedAt: o.verifiedAt };
+  return { url: row.url, verifiedAt: row.verifiedAt, ...(h ? { h } : {}) };
 }
 
 /**
@@ -428,6 +426,7 @@ export type LinkState = 'empty' | 'claimed' | 'verified';
 
 export function linkState(handle: unknown, record: LinkRecord | null): LinkState {
   if (typeof handle !== 'string' || handle.trim().length === 0) return 'empty';
+  if (record?.source === 'airchat' && (!record.expiresAt || record.expiresAt <= Date.now() || !record.h || record.h.toLowerCase() !== handle.trim().replace(/^@/, '').toLowerCase())) return 'claimed';
   return record ? 'verified' : 'claimed';
 }
 
