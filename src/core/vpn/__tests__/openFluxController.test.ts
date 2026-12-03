@@ -492,6 +492,31 @@ describe('official node profiles', () => {
 
 describe('profile admission before persistence', () => {
   const candidate = () => cfg({ transport: 'official', profileJSON: 'openflux://synthetic' });
+  it('does not disturb a running channel for an invalid candidate', async () => {
+    await maybeStartOpenFlux(cfg());
+    mockNative.stop.mockClear();
+    const commit = jest.fn();
+    await expect(applyOpenFluxProfile(cfg(), cfg({ transport: 'official', profileJSON: '' }), commit)).rejects.toThrow();
+    expect(mockNative.stop).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+  });
+  it('does not restore an older profile over a newer request during rollback', async () => {
+    let releaseStop!: () => void;
+    let rollbackBegan!: () => void;
+    const stopping = new Promise<void>((resolve) => { releaseStop = resolve; });
+    const began = new Promise<void>((resolve) => { rollbackBegan = resolve; });
+    // Admission's first stop succeeds. The rollback stop stays in flight.
+    mockNative.stop.mockResolvedValueOnce(undefined).mockImplementationOnce(() => { rollbackBegan(); return stopping; });
+    const admission = applyOpenFluxProfile(cfg(), candidate(), async () => { throw new Error('write refused'); });
+    const refused = expect(admission).rejects.toThrow('write refused');
+    await began;
+    const newer = maybeStartOpenFlux(cfg({ transport: 'official', profileJSON: 'openflux://newer' }));
+    releaseStop();
+    await refused;
+    expect(await newer).toBe('on');
+    expect(mockNative.start).toHaveBeenLastCalledWith(expect.objectContaining({ docUrl: 'openflux://newer' }));
+    expect(mockNative.start).toHaveBeenCalledTimes(2);
+  });
   it('checks HTTPS before committing the new selection', async () => {
     const commit = jest.fn(async () => { expect(mockNative.verifyHTTPS).toHaveBeenCalled(); });
     expect(await applyOpenFluxProfile(cfg(), candidate(), commit)).toBe('on');

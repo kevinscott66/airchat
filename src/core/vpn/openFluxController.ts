@@ -29,6 +29,7 @@ import { log } from '../logger';
 // или система старше iOS 17.
 import { openFluxAvailable } from '../../ui/platformCapabilities';
 import { openFluxErrorText } from './openFluxErrorText';
+import { OpenFluxLifecycle, type OpenFluxIntent } from './openFluxLifecycle';
 
 export type OpenFluxUiStatus =
   /** Выключен пользователем или конфигом. */
@@ -46,15 +47,8 @@ export type OpenFluxUiStatus =
 
 // Intent changes immediately, while native mutations run in order. Login and
 // retry delays stay outside the queue so disabling never waits for the browser.
-let lifecycleGeneration = 0;
-let nativeQueue: Promise<unknown> = Promise.resolve();
+const lifecycle = new OpenFluxLifecycle();
 let cleanupRequired = false;
-
-function withNativeLifecycle<T>(action: () => Promise<T>): Promise<T> {
-  const result = nativeQueue.then(action);
-  nativeQueue = result.catch(() => undefined);
-  return result;
-}
 
 /** Куда просить ядро положить локальный SOCKS5. Порт 0 — пусть выберет сам. */
 function socksAddrFor(cfg: AppConfig): string {
@@ -88,13 +82,12 @@ export async function maybeStartOpenFlux(
   cfg: AppConfig,
   opts?: { force?: boolean },
 ): Promise<OpenFluxUiStatus> {
-  const generation = ++lifecycleGeneration;
-  return startForGeneration(cfg, generation, opts);
+  return startForIntent(cfg, lifecycle.begin(), opts);
 }
 
-async function startForGeneration(
+async function startForIntent(
   cfg: AppConfig,
-  generation: number,
+  intent: OpenFluxIntent,
   opts?: { force?: boolean },
 ): Promise<OpenFluxUiStatus> {
   const o = cfg.openflux;
@@ -112,8 +105,8 @@ async function startForGeneration(
     log.warn('openflux_module_missing');
     return 'unsupported';
   }
-  return withNativeLifecycle(async (): Promise<OpenFluxUiStatus> => {
-    if (generation !== lifecycleGeneration) return 'off';
+  return lifecycle.run(async (): Promise<OpenFluxUiStatus> => {
+    if (!intent.isCurrent()) return 'off';
     if (cleanupRequired && !(await stopNativeOpenFlux())) return 'failed';
     try {
       if (!(await mod.isSupported())) return 'unsupported';
@@ -121,7 +114,7 @@ async function startForGeneration(
       return 'unsupported';
     }
 
-    if (generation !== lifecycleGeneration) return 'off';
+    if (!intent.isCurrent()) return 'off';
     try {
       const addr = await mod.start({
         transport: o.transport ?? 'yandex',
@@ -130,7 +123,7 @@ async function startForGeneration(
         dns: o.dns ?? '1.1.1.1:53',
       });
       await noteHttpLayer();
-      if (generation !== lifecycleGeneration) {
+      if (!intent.isCurrent()) {
         // A native start cannot be cancelled midway. Undo it before releasing
         // the queue, otherwise it could revive a disabled or replaced tunnel.
         return (await stopNativeOpenFlux()) ? 'off' : 'failed';
@@ -140,7 +133,7 @@ async function startForGeneration(
     } catch (e) {
       // Core errors may contain the document URL: redact before logging.
       log.warn('openflux_start_failed', { err: openFluxErrorText(e) });
-      return generation === lifecycleGeneration ? 'failed' : 'off';
+      return intent.isCurrent() ? 'failed' : 'off';
     }
   });
 }
@@ -196,8 +189,8 @@ export function getOpenFluxHttpLayerActive(): boolean | null {
  * значит подтвердить остановку нечем.
  */
 export async function stopOpenFlux(): Promise<boolean> {
-  ++lifecycleGeneration;
-  return withNativeLifecycle(stopNativeOpenFlux);
+  lifecycle.begin();
+  return lifecycle.run(stopNativeOpenFlux);
 }
 
 async function stopNativeOpenFlux(): Promise<boolean> {
@@ -351,31 +344,40 @@ export async function getOpenFluxTunnelStats(): Promise<OpenFluxTunnelStats | nu
  * неудача здесь стоит пользователю всей связи, поэтому повтор — не роскошь.
  */
 export async function retryOpenFlux(cfg: AppConfig, session?: { renew: boolean }): Promise<OpenFluxUiStatus> {
-  const o = cfg.openflux;
-  if (!o?.enabled) return 'off';
+  const blocked = retryPrerequisite(cfg);
+  return blocked ?? retryForIntent(cfg, lifecycle.begin(), session);
+}
+
+function retryPrerequisite(cfg: AppConfig): OpenFluxUiStatus | null {
+  if (!cfg.openflux?.enabled) return 'off';
   if (!openFluxProfile(cfg)) return 'unconfigured';
-  if (!openFluxAvailable()) return 'unsupported';
-  const generation = ++lifecycleGeneration;
-  const stopped = await withNativeLifecycle(async () => {
-    if (generation !== lifecycleGeneration) return true;
+  return openFluxAvailable() ? null : 'unsupported';
+}
+
+async function retryForIntent(
+  cfg: AppConfig, intent: OpenFluxIntent, session?: { renew: boolean },
+): Promise<OpenFluxUiStatus> {
+  const o = cfg.openflux!;
+  const stopped = await lifecycle.run(async () => {
+    if (!intent.isCurrent()) return true;
     return stopNativeOpenFlux();
   });
-  if (generation !== lifecycleGeneration) return 'off';
+  if (!intent.isCurrent()) return 'off';
   if (!stopped) return 'failed';
   // Only an explicit foreground action opens login. Cookies never cross this bridge.
   if (session && (o.transport ?? 'yandex') === 'yandex' && AirChatOpenFlux?.authorizeSession) {
     try {
       const authorized = await AirChatOpenFlux.authorizeSession(o.docUrl.trim(), session.renew);
-      if (generation !== lifecycleGeneration) return 'off';
+      if (!intent.isCurrent()) return 'off';
       if (!authorized) return 'failed';
-    } catch { return generation === lifecycleGeneration ? 'failed' : 'off'; }
+    } catch { return intent.isCurrent() ? 'failed' : 'off'; }
   }
   const max = Math.max(1, o.startRetries ?? 3);
   const delayMs = o.retryDelayMs ?? 2000;
   let last: OpenFluxUiStatus = 'failed';
   for (let i = 0; i < max; i++) {
-    if (generation !== lifecycleGeneration) return 'off';
-    last = await startForGeneration(cfg, generation, { force: true });
+    if (!intent.isCurrent()) return 'off';
+    last = await startForIntent(cfg, intent, { force: true });
     // Повторять имеет смысл только `failed`: остальное от повтора не изменится.
     if (last !== 'failed') return last;
     if (i < max - 1) await new Promise((r) => setTimeout(r, delayMs));
@@ -389,23 +391,27 @@ export async function applyOpenFluxProfile(
   commit: (config: AppConfig) => Promise<unknown>,
 ): Promise<OpenFluxUiStatus> {
   const trial = { ...candidate, openflux: { ...candidate.openflux!, enabled: true } };
-  let owner = lifecycleGeneration + 1;
-  const started = await retryOpenFlux(trial);
+  // Invalid candidates must not invalidate or stop the existing runtime.
+  if (retryPrerequisite(trial)) throw new Error('Проверка HTTPS через дополнительный канал не прошла');
+  // Own the exact operation, rather than guessing how many retries/stops advance it.
+  let owner = lifecycle.begin();
+  const started = await retryForIntent(trial, owner);
   try {
     if (started !== 'on' || !AirChatOpenFlux?.verifyHTTPS || !(await AirChatOpenFlux.verifyHTTPS())) {
       throw new Error('Проверка HTTPS через дополнительный канал не прошла');
     }
-    if (owner !== lifecycleGeneration) throw new Error('Выбор канала изменился во время проверки');
+    if (!owner.isCurrent()) throw new Error('Выбор канала изменился во время проверки');
     if (!candidate.openflux?.enabled) {
-      ++owner;
-      if (!(await stopOpenFlux())) throw new Error('Не удалось завершить проверку канала');
+      owner = lifecycle.begin();
+      if (!(await lifecycle.run(stopNativeOpenFlux))) throw new Error('Не удалось завершить проверку канала');
     }
-    if (owner !== lifecycleGeneration) throw new Error('Выбор канала изменился во время проверки');
+    if (!owner.isCurrent()) throw new Error('Выбор канала изменился во время проверки');
     await commit(candidate);
     return candidate.openflux?.enabled ? 'on' : 'off';
   } catch (error) {
-    if (owner === lifecycleGeneration) {
-      if (await stopOpenFlux()) await retryOpenFlux(previous);
+    if (owner.isCurrent()) {
+      const rollback = lifecycle.begin();
+      if ((await lifecycle.run(stopNativeOpenFlux)) && rollback.isCurrent()) await retryOpenFlux(previous);
     }
     throw error;
   }

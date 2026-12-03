@@ -82,3 +82,24 @@ installed-app use is still blocked by AC-51 revoked old signing/account access.
 Fresh encrypted data backup is preserved. No AirChat reinstall, account reset or
 certificate migration was performed. Exact private status/evidence/next gate:
 /Users/dobropalm/programs/ai-agents-ops/openflux-apps-20261202/RESULT.md.
+
+
+## Lifecycle refactor — 2026-12-03
+
+The controller owns an explicit intent object for each operation. Native mutations
+remain serialized, while disabling/replacing an intent takes effect immediately.
+Candidate admission no longer guesses a future generation number. A delayed
+rollback stop cannot restore an older profile over a newer request. Invalid
+candidates leave the current runtime alone. The operator-only native routing
+matrix lives in `OpenFluxOwnerAcceptance.swift`, separate from the module API.
+
+Both embedded cores validate a bounded carrier-allocation budget before creating
+upstream transports, including Telemost stripes, mixed/nested groups and packed
+room lists. Padded URLs and constructor environment overrides are included. These
+limits protect import/admission; they do not prove provider connectivity.
+
+The official pin remains v0.17.1. Actual Recovery1096 installation and native
+additional-channel acceptance supersede the historical certificate blocker above
+for the authorized replacement account; original encrypted history is preserved.
+Per-provider profiles/access and the full runtime readiness matrix are maintained
+in the protected refactor operation linked by `CURRENT_STATE.md`.
