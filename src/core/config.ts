@@ -206,6 +206,9 @@ export type AppConfig = {
     transport: 'yandex' | 'official';
     /** Device-local node profile or official openflux:// link. Never logged. */
     profileJSON?: string;
+    /** Separate device-local reserves; the legacy profile remains intact. */
+    additionalProfiles?: Partial<Record<'boards' | 'max', string>>;
+    selectedProfile?: 'legacy' | 'boards' | 'max';
     /** Ссылка на документ. Пустая — туннеля в сборке нет (см. выше). */
     docUrl: string;
     /** Локальный SOCKS5. 0 — пусть ядро само займёт свободный порт. */

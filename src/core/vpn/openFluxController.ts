@@ -30,6 +30,7 @@ import { log } from '../logger';
 import { openFluxAvailable } from '../../ui/platformCapabilities';
 import { openFluxErrorText } from './openFluxErrorText';
 import { OpenFluxLifecycle, type OpenFluxIntent } from './openFluxLifecycle';
+import { selectedOpenFluxProfile } from './openFluxProfiles';
 
 export type OpenFluxUiStatus =
   /** Выключен пользователем или конфигом. */
@@ -63,7 +64,7 @@ function socksAddrFor(cfg: AppConfig): string {
  */
 export function openFluxProfile(cfg: AppConfig): string {
   const o = cfg.openflux;
-  return ((o?.transport === 'official' ? o.profileJSON : o?.docUrl) ?? '').trim();
+  return (o?.transport === 'official' ? selectedOpenFluxProfile(o) : o?.docUrl ?? '').trim();
 }
 
 export function openFluxConfigured(cfg: AppConfig): boolean {
