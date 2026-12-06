@@ -142,6 +142,7 @@ def render(name, size, scale, bg=None, flat=None, ss=4, output_dir=OUT):
 # Static glass artwork for launcher surfaces; flat vector for content/notifications.
 # Full-source framing keeps the key inside adaptive/PWA safe zones.
 PUBLIC = os.path.join(OUT, '..', 'public')
+Path(PUBLIC, 'brand-wordmark.svg').write_bytes(Path(SP, 'airchat-wordmark.svg').read_bytes())
 glass = Image.open(os.path.join(SP, 'glass-key-source.png')).convert('RGB')
 icon = glass.crop((240, 270, 1775, 1805)).resize((1024, 1024), Image.Resampling.LANCZOS)
 icon.save(os.path.join(OUT, 'icon.png'))
