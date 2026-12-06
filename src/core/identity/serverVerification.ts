@@ -2,6 +2,7 @@
 import { getConfigSync } from '../config';
 import { fetchWithDeadline } from '../net/timedFetch';
 import { bytesToBase64Url } from '../utils/base64url';
+import { publicKeyFromB64 } from '../crypto/pubKeyFormat';
 import { profileManager } from './profileManager';
 import { getOwnUsernameFor, ownFieldTryGetFor, ownFieldSetFor } from './ownProfile';
 import { didFromPubB64 } from './did';
@@ -56,7 +57,9 @@ async function refresh(pid: number, publicKeyB64: string): Promise<void> {
   }
   const before = await ownFieldTryGetFor(pid, BADGE_KEY);
   if (before === null || !current()) return;
-  const key = bytesToBase64Url(new Uint8Array(Buffer.from(publicKeyB64, 'base64')));
+  const publicKey = publicKeyFromB64(publicKeyB64);
+  if (!publicKey) return;
+  const key = bytesToBase64Url(publicKey);
   let base = config.baseUrl;
   while (base.endsWith('/')) base = base.slice(0, -1);
   const data = await fetchWithDeadline(`${base}/v1/verification/${key}`, { method: 'GET' }, { timeoutMs: 4_000 }, async (response) => {

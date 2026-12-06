@@ -273,11 +273,14 @@ describe('ЗАКРЕПКА: выбор не назван командой', () =
   });
 
   it('ссылки на 𝕏 и GitHub названы ссылками: они уводят из приложения', () => {
-    // По надписи, а не по номеру строки: номер съезжал от любой правки выше
-    // по файлу, и закрепка падала там, где роль была на месте (v4.32.993).
-    for (const label of ['𝕏 @{twitterHandle}', '⌥ {githubHandle}']) {
-      const site = sites.find((s) => s.file === join('screens', 'ProfileScreen.tsx') && s.label === label);
-      expect(site?.tag).toContain('accessibilityRole="link"');
+    // Bind to the external navigation action: brand icons no longer live in
+    // the text, and verification badges add extra companion elements.
+    for (const action of ['profile_twitter', 'profile_github']) {
+      const source = readFileSync(join(UI, 'screens', 'ProfileScreen.tsx'), 'utf8');
+      const marker = source.indexOf(`'${action}'`);
+      expect(marker).toBeGreaterThan(-1);
+      const start = source.lastIndexOf('<AppPressable', marker);
+      expect(openingTag(source, start)).toContain('accessibilityRole="link"');
     }
   });
 });

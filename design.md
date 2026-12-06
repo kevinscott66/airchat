@@ -1212,30 +1212,20 @@ Quiet typography, spacing and dividers replace a grid of equally weighted pills.
 the card body scrolls in short windows. These presentation changes share the
 same component across web, iOS and Android and do not change privacy settings.
 
-## 25. Graphic symbol replacement — 2026-12-06
+## 25. Key identity — 2026-12-07
 
-The owner requested a new graphic logo generated through Higgsfield, used on
-application icons, Safari home-screen shortcuts and every existing brand-mark
-surface. The product name, handwritten AirChatSignature and all interface fonts
-are preserved. This section supersedes the older mark geometry in section 23.
+The owner selected the minimal key from the Higgsfield glass-icon explorations and
+then authorized replacing the brand-name lettering to suit it. This supersedes the
+rejected conversation-loop direction and the earlier preserve-brand-font constraint.
+The product remains AirChat. Ordinary interface typography remains unchanged.
 
-The final Recraft vector uses an oblique conversation loop and a tapered flowing
-stroke. Its variable weight and motion belong with the retained handwritten
-signature. A geometric A candidate was rejected because it competed with that
-lettering; the mark must be judged alongside the real signature, not in isolation.
-Only the generated graphic symbol is used, never a generated wordmark.
+`AirChatLockup` combines the shared key with Manrope SemiBold600 word outlines,
+optically spaced with the mark slightly taller than the lettering. The word uses
+the theme's primary text colour; the key follows the theme/accent. No font-loading
+phase is added. The handwritten `AirChatSignature` remains the screenshot autograph
+in `IslandStamp`, exactly as requested; it is separate from the primary wordmark.
 
-The canonical SVG keeps the existing brand gradient, and AirChatMark keeps its
-theme-aware fill. Loading, onboarding, password and QR surfaces share the same
-mark. Standalone link pages use the same icon asset.
-
-The vector is scaled against its longer side for app and adaptive masks. Android
-notification geometry fits BOTH axes inside 22dp. iOS app icons and Safari/PWA
-icons are opaque, while adaptive foregrounds, monochrome masks and splash artwork
-keep alpha. The existing platform configuration still points to the same asset
-paths. See [asset regeneration](assets/logo/README.md) for the complete pipeline.
-
-Launcher validation also checks the mark without lettering at small icon sizes.
-The PWA has its own maskable bitmap with extra padding, while Android's foreground
-and monochrome layers use a smaller scale to keep the fine flourish inside the
-66dp safe circle. The regular iOS/Safari touch icon keeps its original scale.
+Application/Safari launcher artwork uses a static glass tile; compact interface,
+favicon, monochrome and notification surfaces use the flat key for clarity.
+Adaptive/PWA framing preserves the guaranteed mask-safe central area. Platform
+configuration keeps existing asset paths. See [asset regeneration](assets/logo/README.md).

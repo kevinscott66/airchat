@@ -46,6 +46,13 @@ struct OpenFluxStartOptions: Record {
 }
 
 public class AirChatOpenFluxModule: Module {
+#if AIRCHAT_OWNER_ACCEPTANCE
+  public static func runIsolatedOwnerAcceptance() {
+    guard ProcessInfo.processInfo.arguments.contains("--airchat-openflux-isolated") else { return }
+    OpenFluxRouting.shared.prepare()
+    OpenFluxOwnerAcceptance.scheduleIfRequested()
+  }
+#endif
   public func definition() -> ModuleDefinition {
     Name("AirChatOpenFlux")
 

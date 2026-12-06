@@ -176,7 +176,7 @@ describe('форма правки в карточке', () => {
   it('строка стоит выше полей, о которых говорит', () => {
     const note = PEEK.indexOf('{isSelf && ownUnreadNote ? (');
     expect(note).toBeGreaterThan(0);
-    expect(note).toBeLessThan(PEEK.indexOf('{identity.pronouns ? ('));
+    expect(note).toBeLessThan(PEEK.indexOf('{identity.status ? ('));
     expect(note).toBeLessThan(PEEK.indexOf('{identity.bio ? ('));
     expect(note).toBeLessThan(PEEK.indexOf('<ProfileLinksRow'));
   });

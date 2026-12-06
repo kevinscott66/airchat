@@ -162,9 +162,9 @@ describe('марка AirChat', () => {
     // с компонентом — в интерфейсе окажется не тот знак, что на домашнем
     // экране, и заметить это можно только глазами на двух экранах сразу.
     const inFile = assetPaths();
-    expect(inFile).toHaveLength(2);
+    expect(inFile).toHaveLength(1);
     const source = MARK();
-    const inCode = [markPath(source), markPath(source, 'TAIL_PATH')];
+    const inCode = [markPath(source)];
     expect(inCode.sort()).toEqual([...inFile].sort());
   });
 
@@ -223,7 +223,7 @@ describe('знак и подпись вместе', () => {
   it('в связке марка идёт перед подписью', () => {
     const source = LOCKUP();
     const mark = source.indexOf('<AirChatMark');
-    const sign = source.indexOf('<AirChatSignature');
+    const sign = source.indexOf('<AirChatWordmark');
     expect(mark).toBeGreaterThan(-1);
     expect(sign).toBeGreaterThan(mark);
   });

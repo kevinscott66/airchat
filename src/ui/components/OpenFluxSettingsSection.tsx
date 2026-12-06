@@ -1,25 +1,4 @@
-/**
- * Туннель OpenFlux: один переключатель (v4.32.724).
- *
- * Здесь нарочно нет ни одного поля ввода — в отличие от соседней секции VPN,
- * где пользователь вбивает свой сервер. Адрес приходит переменной сборки и
- * является ключом (см. config.openflux), показывать и тем более давать править
- * его в интерфейсе незачем: настраивать тут нечего, решение ровно одно — вести
- * трафик в обход ограничений или не вести.
- *
- * v4.32.848: и по той же причине интерфейс не называет, через что именно идёт
- * трафик. Человеку, который включает туннель в сети, где приложение перестало
- * работать, слово «документ» не помогает выбрать — выбирать нечего, — зато
- * называет вслух ровно ту деталь, от знания которой обход и перестаёт
- * работать. Здесь это решение об интерфейсе, а не о секретности: в коде
- * и в конфиге (config.openflux) всё названо своими именами.
- *
- * Поэтому переключатель действует сразу, без «Сохранить»: человек включает
- * его в сети, где приложение уже не работает, и лишний шаг в этот момент —
- * это ещё одна возможность не догадаться, что нужно нажать что-то ещё.
- * Решение при этом запоминается (saveConfigOverride), иначе туннель, который
- * выключили осознанно, возвращался бы при каждом запуске.
- */
+/** Device-local reserve profiles; the original channel and its settings are retained. */
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -31,6 +10,7 @@ import { useAsyncButton } from '../../core/hooks/useAsyncButton';
 import { showError, showSuccess } from './userFeedback';
 import { userErrorText } from './userErrorText';
 import { getConfigSync, loadConfig, saveConfigOverride, type AppConfig } from '../../core/config';
+import { OPENFLUX_PROFILE_SLOTS, reserveProfiles, withOpenFluxProfile, type OpenFluxProfileSlot } from '../../core/vpn/openFluxProfiles';
 import { restartInternetTransport } from '../../core/transport/internet/restartInternetTransport';
 import {
   applyOpenFluxProfile,
@@ -91,6 +71,8 @@ export type OpenFluxSettingsSectionProps = {
 export function OpenFluxSettingsSection({ devMode = false }: OpenFluxSettingsSectionProps = {}): React.ReactElement {
   const [enabled, setEnabled] = useState(false);
   const [profile, setProfile] = useState('');
+  const [profileSlot, setProfileSlot] = useState<OpenFluxProfileSlot>('legacy');
+  const [storedProfiles, setStoredProfiles] = useState<Partial<Record<OpenFluxProfileSlot, string>>>({});
   const [profileMode, setProfileMode] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [status, setStatus] = useState<OpenFluxUiStatus>('off');
@@ -115,7 +97,13 @@ export function OpenFluxSettingsSection({ devMode = false }: OpenFluxSettingsSec
       const cfg = await loadConfig();
       if (!alive) return;
       setEnabled(!!cfg.openflux?.enabled);
-      setProfile(cfg.openflux?.profileJSON ?? '');
+      const savedProfiles = reserveProfiles(cfg.openflux);
+      const requestedSlot = cfg.openflux?.selectedProfile ?? 'legacy';
+      const validSlot = OPENFLUX_PROFILE_SLOTS.some((item) => item.id === requestedSlot);
+      const savedSlot = validSlot ? requestedSlot : 'legacy';
+      setStoredProfiles(savedProfiles);
+      setProfileSlot(savedSlot);
+      setProfile(validSlot ? savedProfiles[savedSlot] ?? '' : '');
       setProfileMode(cfg.openflux?.transport === 'official');
       // v4.32.1058: `null` — спросить не удалось, а не «ядро погашено».
       // `catch` тут стоял зря: обёртка свой отказ гасила внутри себя.
@@ -266,13 +254,13 @@ export function OpenFluxSettingsSection({ devMode = false }: OpenFluxSettingsSec
     try {
       const previous = await loadConfig();
       const base = previous.openflux;
-      const candidate = { ...previous, openflux: {
-        ...base!, transport: official ? 'official' as const : 'yandex' as const,
-        profileJSON: official ? value : base?.profileJSON,
-      } };
+      const candidate = { ...previous, openflux: official
+        ? { ...withOpenFluxProfile(base!, profileSlot, value), transport: 'official' as const }
+        : { ...base!, transport: 'yandex' as const } };
       const next = await applyOpenFluxProfile(previous, candidate, async (accepted) =>
         saveConfigOverride({ openflux: accepted.openflux } as Partial<AppConfig>));
       const cfg = await loadConfig();
+      setStoredProfiles(reserveProfiles(cfg.openflux));
       setProfileMode(official);
       setStatus(next);
       setSocks(await getOpenFluxSocksAddr());
@@ -281,7 +269,7 @@ export function OpenFluxSettingsSection({ devMode = false }: OpenFluxSettingsSec
     } catch (e) {
       showError(userErrorText(e, 'Не удалось сохранить профиль'));
     } finally { setBusy(false); }
-  }, [profile, restartTransport]);
+  }, [profile, profileSlot, restartTransport]);
 
   const retryBtn = useAsyncButton(async () => {
     const cfg = await loadConfig();
@@ -427,7 +415,14 @@ export function OpenFluxSettingsSection({ devMode = false }: OpenFluxSettingsSec
           <Text style={styles.retryText}>{showProfile ? 'Скрыть настройку канала' : 'Настроить другой канал'}</Text>
         </Pressable>
         {showProfile && <View style={styles.proof}>
-          <Text style={styles.proofNote}>Яндекс, Volga, Доски, Mail.ru, CupsOnline, Avito, Телемост, MAX и Direct. Вставьте профиль совместимой ноды; её приоритеты управляют переключением каналов.</Text>
+          {OPENFLUX_PROFILE_SLOTS.map((slot) => (
+            <Pressable key={slot.id} accessibilityRole="button" accessibilityState={{ selected: profileSlot === slot.id }}
+              disabled={busy} style={styles.retryBtn} onPress={() => { setProfileSlot(slot.id); setProfile(storedProfiles[slot.id] ?? ''); }}>
+              <Text style={styles.retryText}>{slot.label}{profileSlot === slot.id ? ' · выбран' : ''}</Text>
+            </Pressable>
+          ))}
+          <Text style={styles.proofNote}>Резервы сохраняются отдельно. Пустой профиль не переключает канал; название не подтверждает его доступность.</Text>
+          <Text style={styles.proofNote}>Яндекс.Документы, Volga, Доски, Mail.ru и Direct — по профилю совместимой ноды. MAX требует отдельного шлюза. Телемост, Cups и Avito пока не подтверждены. Приоритеты задаёт профиль.</Text>
           <TextInput value={profile} onChangeText={setProfile} secureTextEntry autoCapitalize="none" autoCorrect={false}
             editable={!busy} accessibilityLabel="Профиль ноды OpenFlux" placeholder="openflux:// или JSON-профиль" style={[styles.proofLine, { minHeight: 44 }]} />
           <Pressable accessibilityRole="button" disabled={busy} style={styles.retryBtn} onPress={() => { void applyProfile(true); }}>

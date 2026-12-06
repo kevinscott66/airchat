@@ -164,7 +164,7 @@ describe('знак в статус-баре — тот же, что в прил�
   const MARK = fs.readFileSync(path.join(ROOT, 'assets', 'logo', 'airchat-mark.svg'), 'utf8');
   const XML = fs.readFileSync(ICON_PATH, 'utf8');
   /** Габарит чернил в координатах файла — тот же, из которого кадрируется AirChatMark. */
-  const INK = { x: 0.0, y: 8.661, w: 512.0, h: 494.679 };
+  const INK = { x: 46.08, y: 81.571, w: 419.840, h: 348.858 };
   /** 24dp с полем не менее 1dp по каждой стороне; знак центрован. */
   const SCALE = 22 / Math.max(INK.w, INK.h);
   const OX = (24 - INK.w * SCALE) / 2 - INK.x * SCALE;

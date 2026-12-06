@@ -29,3 +29,19 @@ these credential fields. Rotation of the bridge key preserves the AirChat accoun
 Regression coverage: `src/core/bridge/__tests__/agentBridgeCommands.test.ts` and
 `src/core/vpn/__tests__/openFluxProfiles.test.ts`. Passing source checks does not
 establish that a particular provider or installed application build is working.
+
+## Physical-device reserve acceptance
+
+Recovery1099 includes a compile-gated operator probe. Ordinary startup does not
+run it. The isolated probe starts before React/account initialization, reads a
+bounded app-private candidate profile and leaves the saved selection untouched.
+It uses deterministic public128KiB/64KiB fixtures, an actual gateway shutdown
+marker bound to a fresh run ID, a failed proxied request and a successful fresh
+direct HTTPS control. Cancellation and unrelated errors never admit the negative
+control. The probe stops its core before normal relaunch.
+
+The actual iPhone passed MAX transfer/hashes/exit identity, cloud-vault HTTPS and
+the native/replacement/global-routing WebSocket matrix. Saved config bytes were
+unchanged. This is LAN reserve acceptance, not permanent gateway deployment or
+admission of other providers. Private receipts and remaining deployment gates are
+linked from the active operations handoff; credentials are never bundled.

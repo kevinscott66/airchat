@@ -37,8 +37,8 @@ self.addEventListener('push', (event) => {
     body: BANNER_BODY,
     tag: BANNER_TAG,
     renotify: true,
-    icon: '/icon-192.png?v=20261206',
-    badge: '/icon-192.png?v=20261206',
+    icon: '/icon-192.png?v=20261207',
+    badge: '/icon-192.png?v=20261207',
   }));
 });
 
