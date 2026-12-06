@@ -1110,6 +1110,9 @@ not is exactly the failure this section exists to prevent.
 
 ## 23. The mark, redrawn - 4.32.593
 
+Historical specification: the graphic symbol in this section is superseded by
+section 25. The handwritten app lettering remains unchanged.
+
 Request, verbatim: "с логотипом не сходится, не подходит / либо сам лого
 поменять". Two sections are superseded here: 20.2 (the geometry), 20.4 (how
 the raster is produced), and the scale table in 20.3.
@@ -1208,3 +1211,26 @@ filled primary action, with call and More as compact labelled icon controls.
 Quiet typography, spacing and dividers replace a grid of equally weighted pills. A fixed 44×44 close target remains reachable while
 the card body scrolls in short windows. These presentation changes share the
 same component across web, iOS and Android and do not change privacy settings.
+
+## 25. Graphic symbol replacement — 2026-12-06
+
+The owner requested a new graphic logo generated through Higgsfield, used on
+application icons, Safari home-screen shortcuts and every existing brand-mark
+surface. The product name, handwritten AirChatSignature and all interface fonts
+are preserved. This section supersedes the older mark geometry in section 23.
+
+The final Recraft vector uses an oblique conversation loop and a tapered flowing
+stroke. Its variable weight and motion belong with the retained handwritten
+signature. A geometric A candidate was rejected because it competed with that
+lettering; the mark must be judged alongside the real signature, not in isolation.
+Only the generated graphic symbol is used, never a generated wordmark.
+
+The canonical SVG keeps the existing brand gradient, and AirChatMark keeps its
+theme-aware fill. Loading, onboarding, password and QR surfaces share the same
+mark. Standalone link pages use the same icon asset.
+
+The vector is scaled against its longer side for app and adaptive masks. Android
+notification geometry fits BOTH axes inside 22dp. iOS app icons and Safari/PWA
+icons are opaque, while adaptive foregrounds, monochrome masks and splash artwork
+keep alpha. The existing platform configuration still points to the same asset
+paths. See [asset regeneration](assets/logo/README.md) for the complete pipeline.

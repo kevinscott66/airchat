@@ -1,17 +1,13 @@
-"""Растеризация assets/logo/airchat-mark.svg без внешних утилит.
+"""Generate platform icons from the Higgsfield vector symbol (Pillow required).
 
-В окружении нет rsvg-convert/inkscape/cairosvg, а headless Chrome виснет на
-повторных запусках. Марка — два контура с квадратичными кривыми, поэтому здесь
-они читаются прямо из SVG и заливаются полигоном по достаточно частой выборке:
-PNG и вектор совпадают, потому что источник у них один файл, а не две копии
-геометрии. Сглаживание — суперсэмплингом.
-
-Дырка в реплике — второй подконтур того же `d`, обойдённый в обратную сторону:
-в SVG её делает правило nonzero, здесь — заливка нулём поверх первого контура.
-Порядок важен: хвост рисуется после, иначе дырка съела бы его основание.
+Only the graphic symbol is rasterized; the app's lettering stays unchanged.
+Curves are sampled before supersampling, including Recraft's cubic paths.
+Run from any directory: python3 assets/logo/raster.py.
 """
 import os
 import re
+import sys
+from pathlib import Path
 from PIL import Image, ImageDraw
 
 SP = os.path.dirname(os.path.abspath(__file__))
@@ -27,13 +23,13 @@ VIEW = float(re.search(r'viewBox="0 0 (\d+)', SVG)[1])
 PATHS = re.findall(r'<path d="([^"]+)"', SVG)
 
 # Габарит чернил: марка кадрируется по нему, а не по полям файла.
-INK = (127.4, 120.0, 392.9, 416.0)
+INK = (0.0, 8.661, 512.0, 503.34)
 CENTER = ((INK[0] + INK[2]) / 2, (INK[1] + INK[3]) / 2)
 SPAN = max(INK[2] - INK[0], INK[3] - INK[1])
 
 
 def contours(d, steps=48):
-    """Подконтуры `d` как списки точек. Команды: M, L, Q, Z."""
+    """Подконтуры `d` как списки точек. Команды: M, L, H, V, Q, C, Z."""
     tokens = re.findall(r'[A-Za-z]|-?\d+(?:\.\d+)?', d)
     subs, pts, cur, start, cmd, i = [], [], None, None, None, 0
     def num():
@@ -60,6 +56,12 @@ def contours(d, steps=48):
         elif cmd == 'L':
             cur = (num(), num())
             pts.append(cur)
+        elif cmd == 'H':
+            cur = (num(), cur[1])
+            pts.append(cur)
+        elif cmd == 'V':
+            cur = (cur[0], num())
+            pts.append(cur)
         elif cmd == 'Q':
             cx, cy, ex, ey = num(), num(), num(), num()
             x0, y0 = cur
@@ -67,6 +69,15 @@ def contours(d, steps=48):
                 t = k / steps
                 pts.append(((1 - t) ** 2 * x0 + 2 * (1 - t) * t * cx + t * t * ex,
                             (1 - t) ** 2 * y0 + 2 * (1 - t) * t * cy + t * t * ey))
+            cur = (ex, ey)
+        elif cmd == 'C':
+            cx1, cy1, cx2, cy2, ex, ey = (num() for _ in range(6))
+            x0, y0 = cur
+            for k in range(1, steps + 1):
+                t = k / steps
+                u = 1 - t
+                pts.append((u**3*x0 + 3*u*u*t*cx1 + 3*u*t*t*cx2 + t**3*ex,
+                            u**3*y0 + 3*u*u*t*cy1 + 3*u*t*t*cy2 + t**3*ey))
             cur = (ex, ey)
         else:
             raise ValueError('неизвестная команда контура: %r' % cmd)
@@ -118,9 +129,11 @@ def render(name, size, scale, bg=None, flat=None, ss=4):
         return
     mask = build_mask(n, scale).resize((size, size), Image.LANCZOS)
     fill = (Image.new("RGB", (size, size), flat) if flat
-            else gradient(n, scale).resize((size, size), Image.LANCZOS))
+            else gradient(size, scale))
     img = Image.new("RGBA", (size, size), (bg + (255,)) if bg else (0, 0, 0, 0))
     img.paste(fill.convert("RGBA"), (0, 0), mask)
+    if bg:
+        img = img.convert("RGB")  # Store icons must have no alpha channel.
     img.save(os.path.join(OUT, name + ".png"))
     print(name, size, os.path.getsize(os.path.join(OUT, name + ".png")))
 
@@ -132,3 +145,52 @@ render("android-icon-monochrome", 1024, 0.47, flat=(0, 0, 0))
 render("splash-icon", 1024, 0.58)
 render("favicon", 196, 0.70, bg=GROUND, ss=8)
 render("logo/airchat-mark", 512, 0.94, ss=6)
+
+# Safari home-screen shortcuts and installable web apps use separate files.
+PUBLIC = os.path.join(OUT, '..', 'public')
+icon = Image.open(os.path.join(OUT, 'icon.png')).convert('RGB')
+for size in (180, 192, 512):
+    icon.resize((size, size), Image.Resampling.LANCZOS).save(
+        os.path.join(PUBLIC, f'icon-{size}.png'))
+Image.open(os.path.join(OUT, 'favicon.png')).convert('RGB').save(
+    os.path.join(PUBLIC, 'favicon.ico'), sizes=[(16, 16), (32, 32), (48, 48)])
+
+if '--sync-native' in sys.argv:
+    # Refresh existing generated projects without running a destructive prebuild.
+    root = Path(OUT).parent
+    images = root / 'ios/airchat/Images.xcassets'
+    app_icon = images / 'AppIcon.appiconset/App-Icon-1024x1024@1x.png'
+    if app_icon.exists():
+        icon.save(app_icon)
+    splash = Image.open(Path(OUT) / 'splash-icon.png')
+    for path in (images / 'SplashScreenLegacy.imageset').glob('*.png'):
+        with Image.open(path) as old:
+            size = old.size
+        splash.resize(size, Image.Resampling.LANCZOS).save(path)
+    res = root / 'android/app/src/main/res'
+    sources = {
+        'ic_launcher': icon,
+        'ic_launcher_foreground': Image.open(Path(OUT) / 'android-icon-foreground.png'),
+        'ic_launcher_background': Image.open(Path(OUT) / 'android-icon-background.png'),
+        'ic_launcher_monochrome': Image.open(Path(OUT) / 'android-icon-monochrome.png'),
+    }
+    for path in res.glob('mipmap-*/*.webp'):
+        key = path.stem
+        if key not in sources and key != 'ic_launcher_round':
+            continue
+        with Image.open(path) as old:
+            size = old.size
+        image = sources.get(key, icon).resize(size, Image.Resampling.LANCZOS)
+        if key == 'ic_launcher_round':
+            mask = Image.new('L', size, 0)
+            ImageDraw.Draw(mask).ellipse((0, 0, size[0] - 1, size[1] - 1), fill=255)
+            image = image.convert('RGBA')
+            image.putalpha(mask)
+        image.save(path, lossless=True)
+    for path in res.glob('drawable-*/splashscreen_logo.png'):
+        with Image.open(path) as old:
+            size = old.size
+        splash.resize(size, Image.Resampling.LANCZOS).save(path)
+    notification = res / 'drawable/ic_notification.xml'
+    if notification.parent.exists():
+        notification.write_bytes((Path(OUT) / 'android/res/drawable/ic_notification.xml').read_bytes())

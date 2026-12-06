@@ -47,20 +47,11 @@ function signaturePath(source: string): string {
   return chunks.map((c) => c.slice(1, -1)).join(' ');
 }
 
-/** Склеенные куски `BUBBLE` — в исходнике они разбиты по длине строки. */
-function BUBBLE_PATH(source: string): string {
-  const body = source.match(/const BUBBLE = \[([\s\S]*?)\]\.join/);
+/** The shared mark path is kept byte-identical to the source SVG. */
+function markPath(source: string, name = 'MARK_PATH'): string {
+  const body = source.match(new RegExp(`const ${name} = \\[([\\s\\S]*?)\\]\\.join`));
   expect(body).not.toBeNull();
-  const chunks = body![1].match(/'[^']*'/g) ?? [];
-  expect(chunks.length).toBeGreaterThan(0);
-  return chunks.map((c) => c.slice(1, -1)).join('');
-}
-
-/** Хвост — одной строкой: он короткий и переносить его незачем. */
-function TAIL_PATH(source: string): string {
-  const m = source.match(/const TAIL = '([^']+)';/);
-  expect(m).not.toBeNull();
-  return m![1];
+  return (body![1].match(/'[^']*'/g) ?? []).map((c) => c.slice(1, -1)).join('');
 }
 
 type Bounds = { minX: number; maxX: number; minY: number; maxY: number };
@@ -86,6 +77,19 @@ function pathBounds(d: string): Bounds {
     if (t <= 0 || t >= 1) return [];
     return [(1 - t) * (1 - t) * p0 + 2 * (1 - t) * t * c + t * t * p1];
   };
+  const cubicExtremum = (p0: number, c1: number, c2: number, p1: number): number[] => {
+    const a = -p0 + 3 * c1 - 3 * c2 + p1;
+    const b = 2 * (p0 - 2 * c1 + c2);
+    const c = c1 - p0;
+    const discriminant = b * b - 4 * a * c;
+    const roots = Math.abs(a) < 1e-10
+      ? (Math.abs(b) < 1e-10 ? [] : [-c / b])
+      : (discriminant < 0 ? [] : [(-b + Math.sqrt(discriminant)) / (2 * a), (-b - Math.sqrt(discriminant)) / (2 * a)]);
+    return roots.filter((t) => t > 0 && t < 1).map((t) => {
+      const u = 1 - t;
+      return u ** 3 * p0 + 3 * u * u * t * c1 + 3 * u * t * t * c2 + t ** 3 * p1;
+    });
+  };
   while (i < tokens.length) {
     if (/[A-Za-z]/.test(tokens[i])) {
       cmd = tokens[i++];
@@ -107,6 +111,13 @@ function pathBounds(d: string): Bounds {
       ys.push(...quadExtremum(y, cy, ny));
       x = nx;
       y = ny;
+    } else if (cmd === 'C') {
+      const cx1 = num(); const cy1 = num();
+      const cx2 = num(); const cy2 = num();
+      const nx = num(); const ny = num();
+      xs.push(...cubicExtremum(x, cx1, cx2, nx));
+      ys.push(...cubicExtremum(y, cy1, cy2, ny));
+      x = nx; y = ny;
     } else {
       throw new Error(`неизвестная команда контура: ${cmd}`);
     }
@@ -153,24 +164,8 @@ describe('марка AirChat', () => {
     const inFile = assetPaths();
     expect(inFile).toHaveLength(2);
     const source = MARK();
-    const inCode = [BUBBLE_PATH(source), TAIL_PATH(source)];
+    const inCode = [markPath(source), markPath(source, 'TAIL_PATH')];
     expect(inCode.sort()).toEqual([...inFile].sort());
-  });
-
-  it('дырка реплики — второй обход того же контура, а не отдельная фигура', () => {
-    // Второй <Path> закрасил бы первый, а не вырезал: правило nonzero делает
-    // дырку только внутри одного `d`.
-    const bubble = BUBBLE_PATH(MARK());
-    expect(bubble.match(/M/g)).toHaveLength(2);
-    expect(bubble.match(/Z/g)).toHaveLength(2);
-  });
-
-  it('буквы в знаке нет: рядом с подписью она бы удвоилась', () => {
-    // Подпись сама начинается с росчерковой «A»; знак-буква читался бы как
-    // «A AirChat» — опиской, а не знаком.
-    const source = MARK();
-    expect(source).not.toContain('<Circle');
-    expect(source).toContain('Почему не буква');
   });
 
   it('рамка обрезана по чернилам, а не по полям файла', () => {
