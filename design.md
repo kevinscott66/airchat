@@ -1234,3 +1234,8 @@ notification geometry fits BOTH axes inside 22dp. iOS app icons and Safari/PWA
 icons are opaque, while adaptive foregrounds, monochrome masks and splash artwork
 keep alpha. The existing platform configuration still points to the same asset
 paths. See [asset regeneration](assets/logo/README.md) for the complete pipeline.
+
+Launcher validation also checks the mark without lettering at small icon sizes.
+The PWA has its own maskable bitmap with extra padding, while Android's foreground
+and monochrome layers use a smaller scale to keep the fine flourish inside the
+66dp safe circle. The regular iOS/Safari touch icon keeps its original scale.

@@ -26,3 +26,13 @@ foregrounds keep transparency and mask-safe margins. The notification vector
 fits inside a 22dp square centred in its 24dp viewport. Browser icon URLs carry
 a version query so new installations request the new artwork. Existing Safari
 home-screen shortcuts may retain their OS-cached icon until re-added.
+
+`public/icon-maskable-512.png` is a separate PWA launcher variant with more
+padding: the entire flourish fits the guaranteed central safe-zone circle.
+Safari uses the regular opaque touch icon; Android adaptive launchers use
+the separately padded foreground, so each platform keeps its intended scale.
+The Android foreground and monochrome flourish also fit the central 66dp
+safe zone of the 108dp layer.
+
+Mask references: [Android adaptive icons](https://developer.android.com/develop/ui/compose/system/icon_design_adaptive#design-adaptive-icons)
+and [Web App Manifest safe zone](https://www.w3.org/TR/appmanifest/#icon-masks).

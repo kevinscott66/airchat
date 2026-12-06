@@ -121,11 +121,11 @@ def gradient(n, scale):
     return img
 
 
-def render(name, size, scale, bg=None, flat=None, ss=4):
+def render(name, size, scale, bg=None, flat=None, ss=4, output_dir=OUT):
     n = size * ss
     if scale <= 0:
         img = Image.new("RGBA", (size, size), bg + (255,))
-        img.save(os.path.join(OUT, name + ".png"))
+        img.save(os.path.join(output_dir, name + ".png"))
         return
     mask = build_mask(n, scale).resize((size, size), Image.LANCZOS)
     fill = (Image.new("RGB", (size, size), flat) if flat
@@ -134,14 +134,15 @@ def render(name, size, scale, bg=None, flat=None, ss=4):
     img.paste(fill.convert("RGBA"), (0, 0), mask)
     if bg:
         img = img.convert("RGB")  # Store icons must have no alpha channel.
-    img.save(os.path.join(OUT, name + ".png"))
-    print(name, size, os.path.getsize(os.path.join(OUT, name + ".png")))
+    target = os.path.join(output_dir, name + ".png")
+    img.save(target)
+    print(name, size, os.path.getsize(target))
 
 
 render("icon", 1024, 0.62, bg=GROUND)
-render("android-icon-foreground", 1024, 0.47)
+render("android-icon-foreground", 1024, 0.43)
 render("android-icon-background", 1024, 0, bg=GROUND)
-render("android-icon-monochrome", 1024, 0.47, flat=(0, 0, 0))
+render("android-icon-monochrome", 1024, 0.43, flat=(0, 0, 0))
 render("splash-icon", 1024, 0.58)
 render("favicon", 196, 0.70, bg=GROUND, ss=8)
 render("logo/airchat-mark", 512, 0.94, ss=6)
@@ -152,6 +153,9 @@ icon = Image.open(os.path.join(OUT, 'icon.png')).convert('RGB')
 for size in (180, 192, 512):
     icon.resize((size, size), Image.Resampling.LANCZOS).save(
         os.path.join(PUBLIC, f'icon-{size}.png'))
+# The PWA maskable safe zone is smaller than the full platform icon mask.
+# Preserve the tapered flourish even under launcher-specific cropping.
+render("icon-maskable-512", 512, 0.56, bg=GROUND, output_dir=PUBLIC)
 Image.open(os.path.join(OUT, 'favicon.png')).convert('RGB').save(
     os.path.join(PUBLIC, 'favicon.ico'), sizes=[(16, 16), (32, 32), (48, 48)])
 
