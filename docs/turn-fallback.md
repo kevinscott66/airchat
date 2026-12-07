@@ -58,7 +58,11 @@ the TURN service also needs allocation and bandwidth quotas.
 The client consumes optional lease data only in the successful signed-registration
 ACK, before registration readiness resolves. It does not interpret the earlier
 `registered` event as readiness. Without the capability it makes no extra request
-and adds no network wait to the existing call path. Static configured STUN/TURN
+and adds no network wait to the existing call path. Only an advertised capability
+loads the optional credential module; import failure or a 2.5-second import
+limit preserves registration and configured/direct routes. Disconnect cancels the
+pending load, and late completion cannot attach a lease to another registration.
+Static configured STUN/TURN
 entries remain in their original order; validated leased TURN entries are appended.
 The production ICE transport policy continues to allow direct candidates.
 
