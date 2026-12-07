@@ -46,7 +46,11 @@ the checkout's `.env` does not supply to the disposable-copy URL rewriter.
 The loopback fixture injects browser API observers before app bundles, retaining
 capture/peer connection references for `getStats()` without production debug
 exports. It uses fake devices and host ICE candidates only; external STUN/TURN
-is disabled in the fixture, and external HTTP requests remain denied. Signed
+is disabled in the fixture, and external HTTP requests remain denied. The scoped
+profiles disable host-IP mDNS obfuscation so host candidates can connect under
+the deny-all external resolver policy. A local candidate preflight checks that
+this flag is effective; evidence records address classes and protocol counts,
+never raw addresses. Signed
 account enrollment and call authorization are unchanged. Diagnostics contain
 capture/connection counters, media playback state, physical click geometry and
 event types, and post-onboarding fixture screenshots; they exclude account
@@ -55,26 +59,24 @@ storage, recovery words, keys and SDP.
 The scenario checks OFF/OFF preparation without capture/PC creation, local preview
 and cancellation, one-camera flip visibility, two-way voice/video RTP and playback,
 changing decoded video pixels, camera OFF/ON/pending cancellation and hangup.
-The latest bounded diagnostic of export 4.32.1101 passed account/session/contact
-setup, OFF/OFF accessibility/default-capture checks, explicit preview capture and
-cancel, and hidden flip for one camera. Responsive prejoin screenshots were
-inspected at 390×640, 1280×900 and 700×400. The physical click helper waits for
-stable layout after viewport changes and sends mouse movement, pressed buttons,
-a 50ms hold and release; trusted event traces confirmed camera capture began.
-An earlier click failure did not reproduce under this protocol.
+The complete scoped scenario passed on export 4.32.1101 after this fixture-only
+transport control. Each preflight observed zero mDNS and six private candidates
+(three UDP/three TCP). Real signed account/session/contact setup, OFF/OFF defaults,
+explicit preview/cancel and one-camera flip visibility passed. Responsive prejoin
+screenshots were inspected at 390×640, 1280×900 and 700×400. Trusted event traces
+confirmed physical activation after stable viewport/target bounds; the helper
+sends mouse movement, pressed buttons, a 50ms hold and release.
 
-Both peers then completed signed voice offer/answer negotiation with devices OFF,
-and both audio-only playback sinks were mounted, unmuted and playing. The run
-stopped at an overly strict harness wait for ICE connection before enabling the
-microphones: both connections remained `new` under host-only fixture networking,
-with no media packets. This does not establish a production network defect. The
-scenario now permits explicit microphone enable after stable negotiation and
-checks connection/RTP through increasing packets afterwards; safe SDP/ICE/DTLS
-summaries are included in failure evidence. That follow-up is pending. Do not
-bypass physical activation with DOM `.click()` or claim two-way RTP/video passed.
-This mode is not a required CI gate until the complete scenario passes. Chrome
-fake-device results do not establish native capture, acoustic quality or external
-network traversal.
+Voice checks passed increasing inbound/outbound audio RTP on both peers and
+unmuted playing HTML sinks. A receiver played incoming audio before its own
+microphone was ever enabled; turning that microphone OFF later also preserved
+increasing inbound audio and playback. Video passed two-way RTP and changing
+nonblack decoded canvas pixels at 640×480 on both peers. Camera OFF, cancellation
+of a delayed enable, subsequent ON, and capture release after both hangups passed.
+Earlier no-pair/zero-RTP failures under obfuscated host candidates were resolved
+by the scoped browser configuration; production network/security settings were
+unchanged. This is a local Chrome fake-device result, not evidence of native
+capture, real acoustic quality, multi-camera hardware or external network traversal.
 
 ## Public-site manual acceptance, 24 October 2026
 
