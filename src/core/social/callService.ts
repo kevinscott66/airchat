@@ -27,6 +27,7 @@ import { dismissCallBanner } from '../../notifications/callBanner';
 import { newCallId } from '../../notifications/callPush';
 import { randomBytes } from '@noble/hashes/utils.js';
 import type { KeyPairBytes } from '../crypto/keyManager';
+import { associateLocalCallSdp } from './callMediaSdp';
 
 /**
  * v4.32.124 (AUDIT P0 #4): explicit Android RECORD_AUDIO / CAMERA check before
@@ -59,6 +60,8 @@ export type CallInfo = {
   peerName: string;
   isVideo: boolean;
   connectedAt: number | null;
+  /** Local ended-screen reason; never sent in the signaling envelope. */
+  endReason?: 'media_setup_timeout';
   /**
    * Кто кому позвонил (v4.32.441). Проставляется в момент появления звонка и
    * дальше только переносится: `state` к концу разговора равен 'connected' у
@@ -94,6 +97,7 @@ export type CallMediaTrack = {
   getSettings?: () => MediaTrackSettings;
 };
 export type CallMediaStream = {
+  id?: string;
   toURL?: () => string;
   getTracks?: () => CallMediaTrack[];
   getAudioTracks?: () => CallMediaTrack[];
@@ -716,6 +720,8 @@ let pc: RTCPeerConnection | null = null;
  */
 let iceConnectedAt: number | null = null;
 let localStream: CallMediaStream | null = null;
+/** Sender association survives render wrapper replacement and device OFF/ON. */
+let mediaAssociationStream: CallMediaStream | null = null;
 let remoteStream: CallMediaStream | null = null;
 let ownsRemoteStream = false;
 type MediaKind = 'audio' | 'video';
@@ -745,6 +751,28 @@ let acceptingCallId: string | null = null;
 // onOffer / initiateCall / acceptCall can cancel it before mutating state.
 let endedResetTimer: ReturnType<typeof setTimeout> | null = null;
 let outgoingTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+let mediaSetupTimer: ReturnType<typeof setTimeout> | null = null;
+const MEDIA_SETUP_TIMEOUT_MS = 60_000;
+
+function clearMediaSetupDeadline(): void {
+  if (mediaSetupTimer !== null) clearTimeout(mediaSetupTimer);
+  mediaSetupTimer = null;
+}
+
+/** SDP acceptance does not guarantee that ICE will ever leave checking. */
+function armMediaSetupDeadline(targetPc: RTCPeerConnection, generation: number, callId: string): void {
+  const stillSettingUp = (): boolean => callGeneration === generation && pc === targetPc &&
+    activeCallId === callId && currentCall?.state === 'connected' &&
+    currentCall.connectedAt === null && iceConnectedAt === null;
+  if (!stillSettingUp()) return;
+  clearMediaSetupDeadline();
+  const timer = setTimeout(() => {
+    if (mediaSetupTimer !== timer) return;
+    mediaSetupTimer = null;
+    if (stillSettingUp()) void _hangup('unanswered', 'media_setup_timeout');
+  }, MEDIA_SETUP_TIMEOUT_MS);
+  mediaSetupTimer = timer;
+}
 /**
  * Идёт ли сейчас звонок, который нельзя перебивать (v4.32.740).
  *
@@ -944,7 +972,9 @@ function clearRemoteStream(): void {
 }
 
 function cleanupCallResources(): void {
+  clearMediaSetupDeadline();
   const oldLocalStream = localStream;
+  const oldAssociationStream = mediaAssociationStream;
   const oldRemoteStream = remoteStream;
   const oldPc = pc;
   const oldLocalTracks = oldLocalStream?.getTracks?.() ?? [];
@@ -960,6 +990,7 @@ function cleanupCallResources(): void {
   cameraDevices = [];
   selectedVideoDeviceId = undefined;
   localStream = null;
+  mediaAssociationStream = null;
   remoteStream = null;
   pc = null;
   // v4.32.745: путь принадлежит соединению, а не службе. Оставить отметку
@@ -979,6 +1010,7 @@ function cleanupCallResources(): void {
   // track first leaves a disposed Java track attached to MediaStream.dispose.
   releaseStream(oldLocalStream);
   if (ownsRemoteStream) releaseStream(oldRemoteStream);
+  if (oldAssociationStream !== oldLocalStream && oldAssociationStream !== oldRemoteStream) releaseStream(oldAssociationStream);
   try { oldPc?.close(); } catch { /* ignore */ }
   oldLocalTracks.forEach(releaseTrack);
   if (oldRemoteStream !== oldLocalStream) oldRemoteTracks.forEach(releaseTrack);
@@ -1035,6 +1067,9 @@ export async function listCallVideoInputs(): Promise<Array<{deviceId: string; la
 /** Reserve the media sections once. Enabling devices later only replaces tracks. */
 async function configureMediaSenders(connection: RTCPeerConnection, isVideo: boolean): Promise<Partial<Record<MediaKind, MediaSender>>> {
   const stream = localStream;
+  const Stream = loadWebRtc()?.MediaStream;
+  if (!mediaAssociationStream) mediaAssociationStream = Stream ? new Stream() : stream;
+  const association = mediaAssociationStream;
   const senders: Partial<Record<MediaKind, MediaSender>> = {};
   const mediaPc = connection as unknown as {
     addTransceiver?: (source: MediaKind | CallMediaTrack, init: {direction: string; streams?: CallMediaStream[]}) => MediaTransceiver;
@@ -1043,23 +1078,24 @@ async function configureMediaSenders(connection: RTCPeerConnection, isVideo: boo
   };
   for (const kind of (isVideo ? ['audio', 'video'] : ['audio']) as MediaKind[]) {
     const track = tracksOf(stream, kind)[0];
+    if (track && association) {
+      // Literal initial-ON path, including after SRD: standard addTrack reuses
+      // an unsent receiver transceiver and associates its stream IDs on M124.
+      senders[kind] = mediaPc.addTrack(track, association);
+      continue;
+    }
     if (!mediaPc.addTransceiver) {
       // Older adapters support joining with existing media, but cannot enable
       // an absent track later without renegotiation. Production adapters use Unified Plan.
-      if (track && stream) senders[kind] = mediaPc.addTrack(track, stream);
       continue;
     }
     const existing = mediaPc.getTransceivers?.().find((item) => !item.stopped && item.receiver.track?.kind === kind);
     if (existing) {
       existing.direction = 'sendrecv';
       senders[kind] = existing.sender;
-      if (track) {
-        await existing.sender.replaceTrack(track);
-        if (existing.sender.track !== track) throw new Error('call_media_replace_failed');
-      }
     } else {
-      senders[kind] = mediaPc.addTransceiver(track ?? kind, {
-        direction: 'sendrecv', ...(stream ? {streams: [stream]} : {}),
+      senders[kind] = mediaPc.addTransceiver(kind, {
+        direction: 'sendrecv', ...(association ? {streams: [association]} : {}),
       }).sender;
     }
   }
@@ -1193,6 +1229,7 @@ function setState(state: CallState, extra?: Partial<CallInfo>): void {
  * секунды, когда собеседника стало слышно.
  */
 function markMediaConnected(): void {
+  clearMediaSetupDeadline();
   if (iceConnectedAt === null) iceConnectedAt = Date.now();
   if (currentCall && currentCall.state === 'connected' && currentCall.connectedAt === null) {
     setState('connected', { connectedAt: iceConnectedAt });
@@ -1515,6 +1552,7 @@ function _setupIncomingHandlers(sig: WebRTCSignaling, myPub: string): void {
       // до тех пор здесь `null`, и это не «ещё не успели заполнить», а
       // «звука пока нет» — на нём держатся и надпись на экране, и журнал.
       setState('connected', { connectedAt: iceConnectedAt });
+      armMediaSetupDeadline(answerPc, generation, answerEnvelope.callId);
     } catch (e) {
       log.warn('call_set_remote_answer_failed', { err: e instanceof Error ? e.message : String(e) });
     }
@@ -1680,9 +1718,9 @@ function _setupIncomingHandlers(sig: WebRTCSignaling, myPub: string): void {
 async function _createPc(myPub: string, remotePub: string): Promise<RTCPeerConnection | null> {
   const wrtc = loadWebRtc();
   if (!wrtc) return null;
-  const iceServers = await getIceServers();
-  const newPc = new wrtc.RTCPeerConnection({ iceServers });
   const sig = await getSignaling();
+  const iceServers = await getIceServers(sig);
+  const newPc = new wrtc.RTCPeerConnection({ iceServers });
   if (sig) {
     newPc.onicecandidate = (ev: RTCPeerConnectionIceEvent) => {
       if (ev.candidate) {
@@ -1859,7 +1897,7 @@ async function _hangup(
   activeCallId = null;
   cleanupCallResources();
 
-  currentCall = { ...currentCall, state: 'ended' };
+  currentCall = { ...currentCall, state: 'ended', endReason: note === 'media_setup_timeout' ? note : undefined };
   emit();
   // Reset to idle after short delay.
   // v4.32.142 (AUDIT P1 T2): cancel any prior armed reset (e.g. back-to-back
@@ -2443,7 +2481,8 @@ export async function acceptCall(media: CallMediaPreferences = MEDIA_OFF, signal
     // без направления, то есть «разговор» на экране с пустым именем и без
     // возможности его завершить.
     const sealedAnswer = await sealCallEnvelope(mySigningPair, myPub, {
-      kind: 'answer', to: fromPubB64, callId: acceptedCallId, sdp: answer.sdp ?? '',
+      kind: 'answer', to: fromPubB64, callId: acceptedCallId,
+      sdp: associateLocalCallSdp(answer.sdp ?? '', mediaAssociationStream?.id),
     });
     if (callGeneration !== generation || pc !== createdPc || currentCall?.state !== 'incoming') return false;
     sig.sendAnswer(fromPubB64, sealedAnswer);
@@ -2454,6 +2493,7 @@ export async function acceptCall(media: CallMediaPreferences = MEDIA_OFF, signal
     // у принимающего ICE к этой строке нередко уже успел соединиться, поэтому
     // читаем отметку, а не ставим свою.
     currentCall = { ...currentCall, state: 'connected', peerName: fromName, isVideo, connectedAt: iceConnectedAt };
+    armMediaSetupDeadline(createdPc, generation, acceptedCallId);
     pendingOffer = null;
     emit();
     return true;

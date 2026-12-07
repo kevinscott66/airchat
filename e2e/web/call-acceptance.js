@@ -6,7 +6,7 @@ const {sleep} = require('./run');
 
 // Test-only observation of browser APIs, installed before an isolated loopback
 // page loads. No production module exports, storage, SDP, keys or grants change.
-function instrumentCalls() {
+function instrumentCalls(hostOnly = true) {
   if (!['127.0.0.1', 'localhost'].includes(location.hostname)) return;
   if (window.__airchatCallEvidence) return;
   const evidence = {pcs: [], captures: [], held: null, holdNextCapture: false};
@@ -17,7 +17,7 @@ function instrumentCalls() {
     construct(Target, args) {
       // These peers share this machine. Host candidates suffice; forbid test
       // STUN/TURN from bypassing the harness's external HTTP request denial.
-      const pc = new Target({...args[0], iceServers: []});
+      const pc = new Target(hostOnly ? {...args[0], iceServers: []} : args[0]);
       evidence.pcs.push(pc);
       return pc;
     },
@@ -304,3 +304,6 @@ async function callAcceptance(alice, bob) {
 module.exports = callAcceptance;
 module.exports.instrumentationSource = instrumentationSource;
 module.exports.candidatePreflightExpression = candidatePreflightExpression;
+module.exports.networkInstrumentationSource = `(${instrumentCalls.toString()})(false)`;
+module.exports.snapshotExpression = snapshotExpression;
+module.exports.clickLabel = clickLabel;

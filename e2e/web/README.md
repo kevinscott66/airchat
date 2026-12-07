@@ -78,6 +78,59 @@ by the scoped browser configuration; production network/security settings were
 unchanged. This is a local Chrome fake-device result, not evidence of native
 capture, real acoustic quality, multi-camera hardware or external network traversal.
 
+The full scoped scenario also passed in one controlled run on the fresh
+4.32.1104 application export with stable sender associations and the optional
+TURN module split. Both peers rendered changing 640×480 video; all eight call
+checks, including voice reception before enabling the receiver microphone and
+both hangup cleanups, passed. The local signaling server does not advertise TURN
+leases, so this run verifies the direct-call path, not relay connectivity.
+
+## Physical Android browser companion
+
+`android-companion.js <fresh-export> <task-evidence-directory>` keeps one owned
+Chrome profile and a loopback static server alive for a coordinated physical
+Android test. This mode uses real configured AirChat services and requires the
+owner's authorization to create a synthetic production test account/contact.
+It preserves normal TLS, DNS and configured ICE/STUN; no fixture URL rewriting,
+host-only ICE, certificate bypass or mDNS-disable flags are applied. HTTP is
+restricted to the local export and configured vault/signaling/ntfy origins;
+WebSocket origins are similarly restricted.
+
+The account is created through onboarding. Its public contact is copied through
+the UI to `public-contact.txt`; account storage, recovery words and private keys
+are never read. Set `AIRCHAT_TEST_ANDROID_CONTACT` to the authorized Android peer's
+public contact link. Contact addition uses the UI after the companion is ready.
+
+The owned PTY accepts JSON lines with predefined actions only: `status`,
+`contact`, `press` with a known call control label, `snapshot`/`screenshot` with a
+simple artifact name, a fixed named `viewport`, and `stop`. There is no HTTP command server or arbitrary
+evaluation command. `resources.json` records exact owned PIDs, profile, origin
+and setup stage. The process remains running until the coordinated test ends.
+
+On stop, Chrome exits and its profile moves to Trash. `--resume` restores the
+exact owned profile receipt and the same loopback origin, then verifies that its
+UI-copied public contact is unchanged. This resumes the existing test identity
+without exporting private account material or creating a duplicate account.
+An older receipt can be supplied through `AIRCHAT_COMPANION_RESUME_PROFILE`; the
+marker/owner/path must match. Trash is never enumerated or emptied.
+
+The companion was exercised on actual rendered UI version4.32.1103, including
+same-identity/profile/origin resumption, compact prejoin screenshots at the three
+viewport sizes above, default OFF controls and browser-local preview cancellation.
+Its controlled real Browser→Android voice attempt completed signed SDP negotiation
+but not ICE/media: host candidates were exchanged, no srflx/relay or RTP arrived,
+and the browser eventually closed its connection. Android stayed alive through
+the observed MicON hangup. The exact Android prejoin MicON→Join sequence was not
+proven in that attempt, so native connected-media acceptance remains incomplete.
+
+`companion-observe.js <task-evidence-directory> <artifact-name>` is a read-only
+observer for that exact owned process/profile. It records ICE address classes,
+private-subnet overlap as a boolean, transport state and available audio energy
+statistics. It never writes raw candidate addresses/names or SDP. Bounded mDNS
+resolution is attempted only while the observed PC is active; a post-close
+lookup cannot establish resolution during the call. It does not reload the
+application, change ICE/TLS/network configuration or expose an evaluation endpoint.
+
 ## Public-site manual acceptance, 24 October 2026
 
 The published website reported version 4.32.1001 in both Safari and the Codex

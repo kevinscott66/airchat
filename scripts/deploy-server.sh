@@ -34,7 +34,7 @@ case "$SVC" in
     DEST=/opt/airchat-signaling
     UNIT=airchat-signaling
     PORT=3001
-    FILES=(index.js push.js wire.js tokenStore.js webpush.js vapid-keys.js package.json package-lock.json)
+    FILES=(index.js push.js wire.js turn.js tokenStore.js webpush.js vapid-keys.js package.json package-lock.json)
     ;;
   cloud-vault)
     SRC=server/cloud-vault

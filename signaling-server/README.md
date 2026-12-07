@@ -54,6 +54,13 @@ rate-limited requests produce `signaling_error`.
 The default limits are a 128 KiB Socket.IO payload, 64 KiB SDP, 16 KiB ICE
 candidate, and 120 signaling events per socket per 10 seconds.
 
+Optional authenticated TURN leases are disabled by default. They add a capability
+and credential lease to the successful registration ACK, plus a registered-only
+`ice-servers` refresh event. See the [contract, security limits and deployment
+gates](../docs/turn-fallback.md) and [operator environment example](turn.env.example).
+Enabling this feature requires a separately validated TURN service; these changes
+do not themselves deploy or enable one.
+
 ## Push relay — 4.32.537
 
 Both push endpoints existed in the client since 4.31 and answered `404` here,
