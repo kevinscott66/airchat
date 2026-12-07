@@ -1,5 +1,5 @@
 import React from 'react';
-import { Platform } from 'react-native';
+import { Platform, Dimensions, StyleSheet, type ViewStyle } from 'react-native';
 import { render, unmount, getByRole, press, act, flush, queryAllByRole } from './support/renderA11y';
 import type { CallMediaStream } from '../../core/social/callService';
 const mockAcquire = jest.fn();
@@ -91,4 +91,22 @@ it('keeps denied devices off and allows a receive-only join', async () => {
     await press(getByRole(tree.root, 'button', { name: 'Позвонить' }));
     expect(join).toHaveBeenCalledWith(expect.objectContaining({ audio: false, video: false }));
   } finally { await unmount(tree); }
+});
+
+it.each([[390, 844, 9 / 16], [390, 640, 9 / 16], [1280, 900, 16 / 9], [700, 400, 16 / 9]])('shows the entire local preview in the expected shape at %sx%s', async (width, height, ratio) => {
+  const original = Dimensions.get('window');
+  Dimensions.set({ window: { width, height, scale: 1, fontScale: 1 }, screen: { width, height, scale: 1, fontScale: 1 } });
+  const tree = await render(<CallPrejoin name="Peer" isVideo onJoin={jest.fn()} onCancel={jest.fn()} />);
+  try {
+    await press(getByRole(tree.root, 'switch', { name: 'Камера' }));
+    const preview = tree.root.findAll((node) => node.type === 'Preview')[0];
+    expect(preview.props.objectFit).toBe('contain');
+    let frame = preview.parent;
+    while (frame && !StyleSheet.flatten(frame.props.style as ViewStyle)?.aspectRatio) frame = frame.parent;
+    const style = StyleSheet.flatten(frame?.props.style as ViewStyle);
+    expect(style.aspectRatio).toBeCloseTo(ratio);
+    expect(style.width).toBeGreaterThan(0); expect(style.width).toBeLessThan(width);
+    expect(Number(style.width) / Number(style.aspectRatio)).toBeLessThan(height * 0.6);
+    expect(getByRole(tree.root, 'button', { name: 'Позвонить' })).toBeTruthy();
+  } finally { await unmount(tree); Dimensions.set({ window: original, screen: original }); }
 });

@@ -523,11 +523,11 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
                 <Text style={[s.videoState, { color: mediaScrim.inkMuted }]}>{stateLabel}</Text>
               </CallGlass>
               {hasLocalVideo && media.localVideoEnabled && RtcView ? (
-                <View style={[s.localPreviewFrame, { borderColor: withAlpha(mediaScrim.ink, glass.rim) }]}>
-                  <RtcView style={s.localPreview} streamURL={localUrl ?? undefined} objectFit="cover" mirror={isLocalPreviewMirrored(media.localStream)} {...(Platform.OS === 'web' ? { muted: true } : {})} zOrder={1} accessibilityLabel="Предпросмотр вашей камеры" />
+                <View style={[s.localPreviewFrame, wide && s.localPreviewWide, { borderColor: withAlpha(mediaScrim.ink, glass.rim) }]}>
+                  <RtcView style={s.localPreview} streamURL={localUrl ?? undefined} objectFit="contain" mirror={isLocalPreviewMirrored(media.localStream)} {...(Platform.OS === 'web' ? { muted: true } : {})} zOrder={1} accessibilityLabel="Предпросмотр вашей камеры" />
                 </View>
               ) : (
-                <CallGlass tone={tone} fill={tone.chip} overMedia={hasRemoteVideo} style={[s.localPreviewFrame, s.localVideoOff]}>
+                <CallGlass tone={tone} fill={tone.chip} overMedia={hasRemoteVideo} style={[s.localPreviewFrame, wide && s.localPreviewWide, s.localVideoOff]}>
                   <Ionicons name="videocam-off" size={24} color={tone.ink} />
                   <Text style={[s.localVideoOffText, { color: tone.ink }]}>Камера выключена</Text>
                 </CallGlass>
@@ -615,7 +615,8 @@ const s = StyleSheet.create({
   videoHeader: { position: 'absolute', top: spacing.lg, left: spacing.lg, right: spacing.lg, borderRadius: radius.lg, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
   videoPeerName: { fontSize: font.xl, fontWeight: '700' },
   videoState: { fontSize: font.sm, marginTop: spacing.xs },
-  localPreviewFrame: { position: 'absolute', right: spacing.lg, bottom: spacing.lg, width: 112, height: 164, borderRadius: radius.lg, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, backgroundColor: mediaScrim.fill },
+  localPreviewFrame: { position: 'absolute', right: spacing.lg, bottom: spacing.lg, width: 112, aspectRatio: 9 / 16, borderRadius: radius.lg, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, backgroundColor: mediaScrim.fill },
+  localPreviewWide: { width: 144, aspectRatio: 16 / 9 },
   localPreview: { flex: 1 },
   localVideoOff: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.sm },
   localVideoOffText: { fontSize: font.xs, textAlign: 'center', marginTop: spacing.sm },

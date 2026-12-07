@@ -89,7 +89,13 @@ this code does not deploy or enable a relay or certify native media connectivity
 ## Rendering and browser playback
 
 `callMediaView.ts` shares native/web RTCView loading and preview cleanup.
-Local preview mute is explicit and independent of mirroring. Browser voice calls
+Local preview mute is explicit and independent of mirroring. On upright compact
+screens, preparation and in-call self-preview use a 9:16 frame; wide layouts use
+16:9. Both fit the entire local image with `contain`, instead of cropping the
+face to fill the card. Frame height is bounded by the viewport, and preparation
+controls can scroll while the join button remains available. Capture constraints,
+sender tracks and negotiated video formats are unchanged by this presentation.
+Browser voice calls
 mount a remote audio playback element even without any video or local capture.
 Autoplay denial exposes a user-gesture playback retry. Positive frame dimensions
 hide the initial video placeholder; a negotiated receiver track alone is not

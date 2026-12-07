@@ -1,5 +1,5 @@
 import React from 'react';
-import { Platform } from 'react-native';
+import { Platform, Dimensions, StyleSheet, type ViewStyle } from 'react-native';
 import { render, unmount, getByRole, press, act, flush, queryAllByRole } from './support/renderA11y';
 import type { CallInfo, CallMediaState } from '../../core/social/callService';
 let mockCall: CallInfo | null;
@@ -94,4 +94,20 @@ it('does not report a canceled media request as failure after explicit hangup', 
     await act(() => { finish(false); }); await flush();
     expect(mockError).not.toHaveBeenCalled();
   } finally { await unmount(tree); }
+});
+
+it.each([[390, 844, 9 / 16], [1280, 900, 16 / 9]])('keeps the whole own-camera frame visible during a call at %sx%s', async (width, height, ratio) => {
+  const original = Dimensions.get('window');
+  Dimensions.set({ window: { width, height, scale: 1, fontScale: 1 }, screen: { width, height, scale: 1, fontScale: 1 } });
+  mockCall!.isVideo = true;
+  mockMedia.localStream = { toURL: () => 'local', getVideoTracks: () => [{ enabled: true, stop: jest.fn() }] };
+  mockMedia.localVideoEnabled = true;
+  const tree = await render(<CallOverlay locked={false} />);
+  try {
+    const preview = tree.root.findAll((node) => node.type === 'RTCVideo' && node.props.streamURL === 'local')[0];
+    expect(preview.props.objectFit).toBe('contain');
+    let frame = preview.parent;
+    while (frame && !StyleSheet.flatten(frame.props.style as ViewStyle)?.aspectRatio) frame = frame.parent;
+    expect(StyleSheet.flatten(frame?.props.style as ViewStyle).aspectRatio).toBeCloseTo(ratio);
+  } finally { await unmount(tree); Dimensions.set({ window: original, screen: original }); }
 });

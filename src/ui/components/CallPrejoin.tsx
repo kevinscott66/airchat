@@ -36,6 +36,11 @@ export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel 
   const desktop = width >= 640;
   const colors = useColors();
   const primary = primaryInk(colors);
+  // Fit the complete camera image in an upright phone frame.
+  const portraitPreview = !desktop && height > width;
+  const previewRatio = portraitPreview ? 9 / 16 : 16 / 9;
+  const previewHeight = Math.min(portraitPreview ? 400 : 240, Math.max(100, height * (portraitPreview ? 0.42 : 0.3)));
+  const previewWidth = Math.min(Math.max(1, (desktop ? 480 : width) - spacing.lg * 2), previewHeight * previewRatio);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -109,8 +114,8 @@ export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel 
             <AppPressable accessibilityRole="button" accessibilityLabel={incoming ? 'Отклонить' : 'Отмена'} onPress={onCancel} style={s.close}><Ionicons name="close" size={22} color={colors.textMuted} /></AppPressable>
           </View>
           <ScrollView style={s.body} contentContainerStyle={s.bodyContent}>
-            {preferences.video && url && CallRtcView && <View style={[s.preview, { backgroundColor: colors.background, height: Math.min(240, Math.max(120, height * 0.3)) }]}>
-              <CallRtcView key={url} style={StyleSheet.absoluteFill} streamURL={url} mirror={mirror} objectFit="cover" zOrder={0} accessibilityLabel="Предпросмотр вашей камеры" {...(Platform.OS === 'web' ? { muted: true } : {})} />
+            {preferences.video && url && CallRtcView && <View style={[s.preview, { backgroundColor: colors.background, width: previewWidth, aspectRatio: previewRatio }]}>
+              <CallRtcView key={url} style={StyleSheet.absoluteFill} streamURL={url} mirror={mirror} objectFit="contain" zOrder={0} accessibilityLabel="Предпросмотр вашей камеры" {...(Platform.OS === 'web' ? { muted: true } : {})} />
             </View>}
             <View style={s.deviceRow}>
               <AppPressable accessibilityRole="switch" accessibilityLabel="Микрофон" {...(Platform.OS === 'web' ? { 'aria-checked': preferences.audio, 'aria-disabled': disabled } : {})} accessibilityState={{ checked: preferences.audio, disabled }} disabled={disabled} onPress={() => { log.info('ui_call_prejoin_action', { control: 'microphone', incoming, audio: preferences.audio, video: preferences.video }); void change({ ...preferences, audio: !preferences.audio }); }} style={s.device}>
@@ -142,7 +147,7 @@ const s = StyleSheet.create({
   avatar: { ...avatarShape(44), alignItems: 'center', justifyContent: 'center' }, initials: { fontSize: font.md, fontWeight: '700' }, identity: { flex: 1, gap: spacing.xs }, name: { fontSize: font.lg, fontWeight: '600' },
   close: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radius.full },
   body: { flexGrow: 0, flexShrink: 1 }, bodyContent: { paddingHorizontal: spacing.lg, gap: spacing.md },
-  preview: { borderRadius: radius.md, overflow: 'hidden' }, deviceRow: { flexDirection: 'row', justifyContent: 'center', gap: spacing.md },
+  preview: { alignSelf: 'center', borderRadius: radius.md, overflow: 'hidden' }, deviceRow: { flexDirection: 'row', justifyContent: 'center', gap: spacing.md },
   device: { flex: 1, minHeight: 80, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md, paddingVertical: spacing.sm, gap: spacing.sm }, deviceGlyph: { width: 52, height: 52, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center' },
   label: { fontSize: font.sm, fontWeight: '500' }, note: { fontSize: font.sm, lineHeight: 20 },
   footer: { paddingHorizontal: spacing.lg, paddingTop: spacing.lg }, join: { minHeight: 48, borderRadius: radius.md, justifyContent: 'center', alignItems: 'center', paddingHorizontal: spacing.lg }, joinLabel: { fontSize: font.md, fontWeight: '600' },
