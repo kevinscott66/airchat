@@ -13,8 +13,14 @@ local UI state, separate from the signaling call state. The overlay displays
 call in a compact themed sheet. Microphone and camera start OFF. Only an explicit switch requests the
 selected device permissions and captures a local preview. The peer receives
 nothing from that preview. Joining stops/releases the preview, then passes the
-chosen media preferences to the call service. A locked incoming call retains its
-redacted caller display and can be accepted with devices OFF.
+chosen media preferences to the call service. Camera changes release the previous
+capture immediately while retaining the preview frame's dimensions with a loading
+indicator; joining stays disabled until the new capture settles.
+A locked incoming call uses the same explicit device chooser, with its caller
+name and avatar redacted. Every incoming call starts with both devices OFF;
+preview toggles do not accept it. Only the join action forwards the selected
+media. An existing lock does not abort that acceptance on the connected-state
+transition; applying a new lock still cancels pending unlocked acceptance.
 
 The preparation request captures the active account and rejects stale, locked,
 aborted or superseded joins. Preview cleanup owns only its own stream, including
@@ -31,8 +37,13 @@ acknowledged and its call/request generation is still current. Setter results
 represent the actual enabled state, so `false` is normal for a successful OFF.
 Audio and video operations are independent; camera work must never block mute.
 
-Camera switching is offered only after enumeration proves at least two unique
-video inputs and local video is enabled. Switching awaits native constraints or
+Camera switching is offered only after enumeration proves an alternate input
+and local video is enabled. Native phones group lens/virtual-camera variants by
+front versus rear facing. The native switch uses facing-only constraints and
+retains current resolution/frame rate; on installed iOS M124 this selects the
+SDK's default physical wide-angle device. Desktop camera IDs remain separate.
+The selected facing direction and acknowledged device survive OFF/ON and the
+preview-to-call transition. Switching awaits native constraints or
 a browser track replacement. The selected device is retained across camera OFF/ON
 within that call and reset at teardown; mirroring follows actual track facing
 metadata rather than the number of flip presses. A single-camera computer has no

@@ -13,19 +13,22 @@ import { GlassSurface } from './GlassSurface';
 import { nameInitials } from '../../core/social/contactLabel';
 import { showError } from './userFeedback';
 import { log } from '../../core/logger';
+import { cameraFacing, nextCallCamera, nativeCameraDirections, type CallVideoInput } from '../../core/social/callCameras';
 
 export type CallPrejoinProps = {
   name: string;
+  avatarName?: string;
   isVideo: boolean;
   incoming?: boolean;
   onJoin: (preferences: CallMediaPreferences) => Promise<boolean>;
   onCancel: () => void;
 };
-export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel }: CallPrejoinProps): React.ReactElement {
+export function CallPrejoin({ name, avatarName = name, isVideo, incoming = false, onJoin, onCancel }: CallPrejoinProps): React.ReactElement {
   const [preferences, setPreferences] = useState<CallMediaPreferences>({ audio: false, video: false });
   const [preview, setPreview] = useState<CallMediaStream | null>(null);
-  const [cameras, setCameras] = useState<Array<{ deviceId: string; label: string }>>([]);
+  const [cameras, setCameras] = useState<CallVideoInput[]>([]);
   const [busy, setBusy] = useState(false);
+  const [previewVideoRequested, setPreviewVideoRequested] = useState(false);
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState('');
   const owner = useRef<CallMediaStream | null>(null);
@@ -53,10 +56,11 @@ export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel 
   const change = async (next: CallMediaPreferences): Promise<void> => {
     if (busy || joining) return;
     const request = ++generation.current;
-    setBusy(true); setError('');
+    setBusy(true); setPreviewVideoRequested(next.video); setError('');
     stopPreviewStream(owner.current); owner.current = null; setPreview(null);
     // Keep the visual state honest while permission/capture is pending.
-    setPreferences({ audio: false, video: false, videoDeviceId: next.videoDeviceId });
+    setPreferences({ audio: false, video: false, videoDeviceId: next.videoDeviceId,
+      ...(next.videoFacingMode ? {videoFacingMode: next.videoFacingMode} : {}) });
     try {
       const stream = await acquireCallPreviewMedia(next);
       if (!alive.current || generation.current !== request) { stopPreviewStream(stream); return; }
@@ -65,8 +69,11 @@ export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel 
       const audio = (stream?.getAudioTracks?.() ?? []).some((track) => track.enabled && track.readyState !== 'ended');
       const videoTracks = stream?.getVideoTracks?.() ?? [];
       const video = videoTracks.some((track) => track.enabled && track.readyState !== 'ended');
-      const selected = videoTracks[0]?.getSettings?.().deviceId ?? next.videoDeviceId;
-      setPreferences({ audio, video, videoDeviceId: selected });
+      const settings = videoTracks[0]?.getSettings?.();
+      const selected = settings?.deviceId ?? next.videoDeviceId;
+      const facing = settings?.facingMode === 'user' || settings?.facingMode === 'environment' ? settings.facingMode : next.videoFacingMode;
+      setPreferences({ audio, video, videoDeviceId: selected,
+        ...(next.videoFacingMode && facing ? {videoFacingMode: facing} : {}) });
       if (video) {
         const devices = await listCallVideoInputs();
         if (alive.current && generation.current === request) setCameras(devices);
@@ -77,9 +84,11 @@ export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel 
   };
   const flip = (): void => {
     if (!preferences.video || cameras.length < 2) return;
-    const index = cameras.findIndex((device) => device.deviceId === preferences.videoDeviceId);
-    const next = cameras[(index + 1) % cameras.length];
-    void change({ ...preferences, videoDeviceId: next.deviceId });
+    const next = nextCallCamera(cameras, preferences.videoDeviceId, preferences.videoFacingMode);
+    if (!next) return;
+    const facing = nativeCameraDirections(Platform.OS) ? cameraFacing(next) : undefined;
+    void change({ ...preferences, videoDeviceId: facing ? undefined : next.deviceId,
+      ...(facing ? {videoFacingMode: facing} : {}) });
   };
   const join = async (): Promise<void> => {
     if (busy || joining) return;
@@ -106,7 +115,7 @@ export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel 
         <AppPressable noScale accessibilityRole="button" accessibilityLabel={incoming ? 'Отклонить звонок' : 'Закрыть подготовку к звонку'} style={[StyleSheet.absoluteFill, { backgroundColor: scrim.modal }]} onPress={onCancel} />
         <GlassSurface variant="prominent" style={[s.sheet, { maxHeight: height - insets.top - spacing.md }, desktop && s.sheetDesktop]}>
           <View style={s.heading}>
-            <View style={[s.avatar, { backgroundColor: colors.background }]}><Text style={[s.initials, { color: colors.text }]}>{nameInitials(name)}</Text></View>
+            <View style={[s.avatar, { backgroundColor: colors.background }]}><Text style={[s.initials, { color: colors.text }]}>{nameInitials(avatarName)}</Text></View>
             <View style={s.identity}>
               <Text accessibilityRole="header" style={[s.name, { color: colors.text }]} numberOfLines={2}>{name}</Text>
               <Text style={[s.note, { color: colors.textSecondary }]}>{incoming ? (isVideo ? 'Входящий видеозвонок' : 'Входящий звонок') : (isVideo ? 'Видеозвонок' : 'Звонок')}</Text>
@@ -114,8 +123,8 @@ export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel 
             <AppPressable accessibilityRole="button" accessibilityLabel={incoming ? 'Отклонить' : 'Отмена'} onPress={onCancel} style={s.close}><Ionicons name="close" size={22} color={colors.textMuted} /></AppPressable>
           </View>
           <ScrollView style={s.body} contentContainerStyle={s.bodyContent}>
-            {preferences.video && url && CallRtcView && <View style={[s.preview, { backgroundColor: colors.background, width: previewWidth, aspectRatio: previewRatio }]}>
-              <CallRtcView key={url} style={StyleSheet.absoluteFill} streamURL={url} mirror={mirror} objectFit="contain" zOrder={0} accessibilityLabel="Предпросмотр вашей камеры" {...(Platform.OS === 'web' ? { muted: true } : {})} />
+            {(preferences.video || (busy && previewVideoRequested)) && CallRtcView && <View testID="call-camera-preview-frame" style={[s.preview, { backgroundColor: colors.background, width: previewWidth, aspectRatio: previewRatio }]}>
+              {url ? <CallRtcView key={url} style={StyleSheet.absoluteFill} streamURL={url} mirror={mirror} objectFit="contain" zOrder={0} accessibilityLabel="Предпросмотр вашей камеры" {...(Platform.OS === 'web' ? { muted: true } : {})} /> : <ActivityIndicator color={colors.primary} accessibilityLabel="Подготовка камеры" />}
             </View>}
             <View style={s.deviceRow}>
               <AppPressable accessibilityRole="switch" accessibilityLabel="Микрофон" {...(Platform.OS === 'web' ? { 'aria-checked': preferences.audio, 'aria-disabled': disabled } : {})} accessibilityState={{ checked: preferences.audio, disabled }} disabled={disabled} onPress={() => { log.info('ui_call_prejoin_action', { control: 'microphone', incoming, audio: preferences.audio, video: preferences.video }); void change({ ...preferences, audio: !preferences.audio }); }} style={s.device}>
@@ -126,7 +135,7 @@ export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel 
                 <View style={[s.deviceGlyph, { backgroundColor: preferences.video ? colors.primary : colors.background }]}><Ionicons name={preferences.video ? 'videocam' : 'videocam-off'} size={24} color={preferences.video ? primary.text : colors.textMuted} /></View>
                 <Text style={[s.label, { color: colors.text }]}>Камера</Text>
               </AppPressable>}
-              {preferences.video && cameras.length > 1 && <AppPressable accessibilityRole="button" accessibilityLabel="Сменить камеру" disabled={disabled} onPress={flip} style={s.device}><View style={[s.deviceGlyph, { backgroundColor: colors.background }]}><Ionicons name="camera-reverse" size={24} color={colors.text} /></View><Text style={[s.label, { color: colors.text }]}>Сменить</Text></AppPressable>}
+              {(preferences.video || (busy && previewVideoRequested)) && cameras.length > 1 && <AppPressable accessibilityRole="button" accessibilityLabel="Сменить камеру" disabled={disabled} onPress={flip} style={s.device}><View style={[s.deviceGlyph, { backgroundColor: colors.background }]}><Ionicons name="camera-reverse" size={24} color={colors.text} /></View><Text style={[s.label, { color: colors.text }]}>Сменить</Text></AppPressable>}
             </View>
             <Text style={[s.note, { color: colors.textSecondary }]}>До подключения вас не слышно и не видно.</Text>
             {error ? <Text accessibilityRole="alert" style={[s.note, { color: colors.text }]}>{error}</Text> : null}
@@ -147,7 +156,7 @@ const s = StyleSheet.create({
   avatar: { ...avatarShape(44), alignItems: 'center', justifyContent: 'center' }, initials: { fontSize: font.md, fontWeight: '700' }, identity: { flex: 1, gap: spacing.xs }, name: { fontSize: font.lg, fontWeight: '600' },
   close: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radius.full },
   body: { flexGrow: 0, flexShrink: 1 }, bodyContent: { paddingHorizontal: spacing.lg, gap: spacing.md },
-  preview: { alignSelf: 'center', borderRadius: radius.md, overflow: 'hidden' }, deviceRow: { flexDirection: 'row', justifyContent: 'center', gap: spacing.md },
+  preview: { alignSelf: 'center', alignItems: 'center', justifyContent: 'center', borderRadius: radius.md, overflow: 'hidden' }, deviceRow: { flexDirection: 'row', justifyContent: 'center', gap: spacing.md },
   device: { flex: 1, minHeight: 80, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md, paddingVertical: spacing.sm, gap: spacing.sm }, deviceGlyph: { width: 52, height: 52, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center' },
   label: { fontSize: font.sm, fontWeight: '500' }, note: { fontSize: font.sm, lineHeight: 20 },
   footer: { paddingHorizontal: spacing.lg, paddingTop: spacing.lg }, join: { minHeight: 48, borderRadius: radius.md, justifyContent: 'center', alignItems: 'center', paddingHorizontal: spacing.lg }, joinLabel: { fontSize: font.md, fontWeight: '600' },

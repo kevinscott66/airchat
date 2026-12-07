@@ -40,7 +40,7 @@ const mockLocalStream = {
   getVideoTracks: () => [mockFrontVideoTrack, mockRearVideoTrack],
 };
 const mockGetUserMedia = jest.fn<Promise<CallMediaStream>, [MediaStreamConstraints]>(async () => mockLocalStream);
-const mockEnumerateDevices = jest.fn(async () => [
+const mockEnumerateDevices = jest.fn<Promise<Array<{kind: string; deviceId: string; label: string; facing?: string}>>, []>(async () => [
   {kind: 'videoinput', deviceId: 'front', label: 'Front'}, {kind: 'videoinput', deviceId: 'rear', label: 'Rear'},
 ]);
 const mockWebStreamRegistry = new Map<string, CallMediaStream>();
@@ -319,6 +319,86 @@ describe('call identity form', () => {
 });
 
 describe('call media layer', () => {
+  it('switches native front to primary rear and back without cycling additional rear lenses or resetting capture format', async () => {
+    mockEnumerateDevices.mockResolvedValue([
+      {kind:'videoinput', deviceId:'ultra', label:'localized first rear', facing:'environment'},
+      {kind:'videoinput', deviceId:'front-primary', label:'localized front', facing:'front'},
+      {kind:'videoinput', deviceId:'tele', label:'localized second rear', facing:'environment'},
+      {kind:'videoinput', deviceId:'rear-primary', label:'localized third rear', facing:'environment'},
+      {kind:'videoinput', deviceId:'triple', label:'localized virtual', facing:'environment'},
+    ]);
+    let settings = {deviceId:'front-primary', facingMode:'user', width:1280, height:720, frameRate:30};
+    const applyConstraints = jest.fn(async (constraints: MediaTrackConstraints) => {
+      settings = {...settings, facingMode: constraints.facingMode as string,
+        deviceId: constraints.facingMode === 'user' ? 'front-primary' : 'rear-primary'};
+    });
+    const track = {...cameraTrack('front-primary'), getSettings: () => settings, applyConstraints};
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([track]));
+    await initiateCall(PEER, 'peer', true, {audio:false, video:true});
+    await expect(switchCamera()).resolves.toBe(true);
+    expect(settings).toMatchObject({deviceId:'rear-primary', facingMode:'environment'});
+    await expect(switchCamera()).resolves.toBe(true);
+    expect(settings).toMatchObject({deviceId:'front-primary', facingMode:'user'});
+    expect(applyConstraints.mock.calls.map(([constraints]) => constraints)).toEqual([
+      {facingMode:'environment', width:1280, height:720, frameRate:30},
+      {facingMode:'user', width:1280, height:720, frameRate:30},
+    ]);
+    await switchCamera(); await setCallVideoEnabled(false);
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([{...cameraTrack('rear-primary'),getSettings:()=>settings}]));
+    await expect(setCallVideoEnabled(true)).resolves.toBe(true);
+    expect(mockGetUserMedia).toHaveBeenLastCalledWith({audio:false,video:{deviceId:{exact:'rear-primary'},facingMode:'environment'}});
+    expect(mockPeerConnections[0].transceivers).toHaveLength(2);
+    expect(mockSendOffer).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not offer native flip for several rear lens variants without a front camera', async () => {
+    mockEnumerateDevices.mockResolvedValue(['ultra','wide','tele','virtual'].map(deviceId =>
+      ({kind:'videoinput', deviceId, label:deviceId, facing:'environment'})));
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([cameraTrack('wide')]));
+    await initiateCall(PEER,'peer',true,{audio:false,video:true});
+    expect(await listCallVideoInputs()).toHaveLength(1);
+    await expect(refreshCallCameraAvailability()).resolves.toBe(false);
+    await expect(switchCamera()).resolves.toBe(false);
+  });
+
+  it.each(['outgoing','incoming'])('carries selected native rear facing through an initially OFF %s join and later OFF/ON', async direction => {
+    const preferences = {audio:false,video:false,videoDeviceId:'rear-primary',videoFacingMode:'environment' as const};
+    if (direction === 'outgoing') await initiateCall(PEER,'peer',true,preferences);
+    else {
+      const caller=makePeer();
+      mockOfferHandler.current?.({fromPeerId:caller.pub,sdp:await sealOffer(caller,ME,{isVideo:true})});
+      await settle(); await expect(acceptCall(preferences)).resolves.toBe(true);
+    }
+    expect(mockGetUserMedia).not.toHaveBeenCalled();
+    for (let i=0;i<2;i++) {
+      mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([{...cameraTrack('rear-primary'),
+        getSettings:()=>({deviceId:'rear-primary',facingMode:'environment'})}]));
+      await expect(setCallVideoEnabled(true)).resolves.toBe(true);
+      expect(mockGetUserMedia).toHaveBeenLastCalledWith({audio:false,video:{deviceId:{exact:'rear-primary'},facingMode:'environment'}});
+      await setCallVideoEnabled(false);
+    }
+  });
+
+  it('does not let late native facing acknowledgement poison a new call camera selection', async () => {
+    mockEnumerateDevices.mockResolvedValue([
+      {kind:'videoinput',deviceId:'front',label:'front',facing:'front'},
+      {kind:'videoinput',deviceId:'rear',label:'rear',facing:'environment'},
+    ]);
+    let acknowledge!: () => void;
+    let facingMode = 'user';
+    const track = {...cameraTrack('front'),getSettings:()=>({deviceId:facingMode==='user'?'front':'rear',facingMode}),
+      applyConstraints: jest.fn(() => new Promise<void>(resolve => {acknowledge=()=>{facingMode='environment';resolve();};}))};
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([track]));
+    await initiateCall(PEER,'peer',true,{audio:false,video:true});
+    const switching = switchCamera(); await settle();
+    await hangupCall(); await initiateCall(PEER,'new call',true);
+    acknowledge(); await expect(switching).resolves.toBe(false);
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([cameraTrack('fresh')]));
+    await setCallVideoEnabled(true);
+    expect(mockGetUserMedia).toHaveBeenLastCalledWith({audio:false,video:true});
+    expect(getCurrentCall()?.peerName).toBe('new call');
+  });
+
   it('associates default-OFF outgoing audio/video with one empty stable stream without capturing devices', async () => {
     mockGenerateMediaSdp = true;
     await expect(initiateCall(PEER, 'peer', true)).resolves.toBe('started');

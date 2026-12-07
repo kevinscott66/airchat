@@ -277,8 +277,12 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
   useEffect(() => subscribeCallPreparation(setPreparation), []);
   useEffect(() => {
     if (locked || call?.state === 'incoming') cancelCallPreparation();
-    if (locked) { acceptController.current?.abort(); acceptController.current = null; }
   }, [locked, call?.state]);
+  useEffect(() => {
+    // A new lock cancels pending acceptance; an already locked incoming call
+    // must still be able to finish the user's explicit device selection.
+    if (locked) { acceptController.current?.abort(); acceptController.current = null; }
+  }, [locked]);
   useEffect(() => () => {
     cancelCallPreparation();
     acceptController.current?.abort();
@@ -390,8 +394,8 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
     return () => { cancelled = true; };
   }, [call?.peerPubB64, call?.state, locked]);
 
-  const joinIncoming = useCallback(async (preferences: CallMediaPreferences, source: 'prejoin' | 'locked' = 'prejoin'): Promise<boolean> => {
-    log.info('ui_call_accept_action', { source, audio: preferences.audio, video: preferences.video });
+  const joinIncoming = useCallback(async (preferences: CallMediaPreferences): Promise<boolean> => {
+    log.info('ui_call_accept_action', { source: 'prejoin', audio: preferences.audio, video: preferences.video });
     if (acceptController.current) return false;
     const controller = new AbortController();
     acceptController.current = controller;
@@ -399,11 +403,6 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
     try { return await acceptCall(preferences, controller.signal); }
     finally { if (acceptController.current === controller) acceptController.current = null; }
   }, []);
-  const onAccept = useCallback(() => {
-    void joinIncoming({ audio: false, video: false }, 'locked')
-      .then((ok) => { if (!ok) showError('Не удалось принять звонок'); })
-      .catch(() => { showError('Не удалось принять звонок'); });
-  }, [joinIncoming]);
   const onHangup = useCallback(() => {
     Vibration.cancel();
     mediaSequence.current.audio += 1;
@@ -468,8 +467,9 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
 
   const who = callerDisplay(locked, call.peerName, bookUnreadable);
   const isIncoming = call.state === 'incoming';
-  if (isIncoming && !locked) {
-    return <CallPrejoin key={`${call.peerPubB64}:${call.startedAt}`} name={who.name} isVideo={call.isVideo} incoming onJoin={joinIncoming} onCancel={onHangup} />;
+  // Every incoming call uses the same explicit per-call device selection.
+  if (isIncoming) {
+    return <CallPrejoin key={`${call.peerPubB64}:${call.startedAt}`} name={who.name} avatarName={who.avatarName} isVideo={call.isVideo} incoming onJoin={joinIncoming} onCancel={onHangup} />;
   }
   const isOutgoing = call.state === 'outgoing';
   const isConnected = call.state === 'connected';
@@ -560,19 +560,10 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
             )}
 
             <View style={s.hangupRow}>
-              {isIncoming && (
-                <View style={s.answerAction}>
-                  <AppPressable style={[s.roundBtn, { backgroundColor: tone.accept, borderColor: withAlpha(tone.acceptInk, glass.rim) }]} onPress={onAccept} accessibilityRole="button" accessibilityLabel="Принять">
-                    <Ionicons name="call" size={30} color={tone.acceptInk} />
-                  </AppPressable>
-                  <Text style={[s.incomingLabel, { color: tone.inkMuted }]}>Принять</Text>
-                </View>
-              )}
               <View style={s.answerAction}>
                 <AppPressable style={[s.roundBtn, { backgroundColor: tone.hangup, borderColor: withAlpha(tone.hangupInk, glass.rim) }]} onPress={onHangup} accessibilityRole="button" accessibilityLabel={isEnded ? 'Закрыть' : 'Отклонить'}>
                   <Ionicons name={isEnded ? 'close' : 'call'} size={30} color={tone.hangupInk} style={isEnded ? undefined : s.rotateIcon} />
                 </AppPressable>
-                {isIncoming && <Text style={[s.incomingLabel, { color: tone.inkMuted }]}>Отклонить</Text>}
               </View>
             </View>
           </View>
@@ -633,7 +624,6 @@ const s = StyleSheet.create({
   controlLabel: { fontSize: font.xs, marginTop: spacing.sm, textAlign: 'center' },
   hangupRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'center', columnGap: 48 },
   answerAction: { alignItems: 'center' },
-  incomingLabel: { fontSize: font.sm, minWidth: 72, textAlign: 'center', marginTop: spacing.sm },
   roundBtn: { width: 68, height: 68, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
   rotateIcon: { transform: [{ rotate: '135deg' }] },
 });

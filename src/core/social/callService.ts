@@ -28,6 +28,7 @@ import { newCallId } from '../../notifications/callPush';
 import { randomBytes } from '@noble/hashes/utils.js';
 import type { KeyPairBytes } from '../crypto/keyManager';
 import { associateLocalCallSdp } from './callMediaSdp';
+import { callVideoInputs, nextCallCamera, cameraSwitchConstraints, nativeCameraDirections, type CallVideoInput } from './callCameras';
 
 /**
  * v4.32.124 (AUDIT P0 #4): explicit Android RECORD_AUDIO / CAMERA check before
@@ -82,7 +83,7 @@ export type CallInfo = {
  * and handshake remain private to this service; consumers only observe the
  * streams and toggle local tracks.
  */
-export type CallMediaPreferences = { audio: boolean; video: boolean; videoDeviceId?: string };
+export type CallMediaPreferences = { audio: boolean; video: boolean; videoDeviceId?: string; videoFacingMode?: 'user' | 'environment' };
 const MEDIA_OFF: CallMediaPreferences = { audio: false, video: false };
 export type CallMediaTrack = {
   id?: string;
@@ -149,7 +150,7 @@ type WrtcModule = {
   RTCSessionDescription: new (init: RTCSessionDescriptionInit) => RTCSessionDescription;
   RTCIceCandidate: new (init: RTCIceCandidateInit) => RTCIceCandidate;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  mediaDevices: { getUserMedia(constraints: any): Promise<any>; enumerateDevices?: () => Promise<Array<{kind: string; deviceId: string; label?: string}>> };
+  mediaDevices: { getUserMedia(constraints: any): Promise<any>; enumerateDevices?: () => Promise<Array<{kind: string; deviceId: string; label?: string; facing?: string}>> };
 };
 
 function loadWebRtc(): WrtcModule | null {
@@ -730,9 +731,10 @@ type MediaTransceiver = { sender: MediaSender; receiver: {track?: CallMediaTrack
 const mediaSenders: Partial<Record<MediaKind, MediaSender>> = {};
 const mediaRequests: Record<MediaKind, number> = { audio: 0, video: 0 };
 const mediaOperations: Record<MediaKind, Promise<unknown>> = { audio: Promise.resolve(), video: Promise.resolve() };
-let cameraDevices: Array<{kind: string; deviceId: string}> = [];
+let cameraDevices: CallVideoInput[] = [];
 let canSwitchCamera = false;
 let selectedVideoDeviceId: string | undefined;
+let selectedVideoFacingMode: 'user' | 'environment' | undefined;
 let signaling: WebRTCSignaling | null = null;
 let signalingRegistered = false;
 let serviceEpoch = 0;
@@ -989,6 +991,7 @@ function cleanupCallResources(): void {
   canSwitchCamera = false;
   cameraDevices = [];
   selectedVideoDeviceId = undefined;
+  selectedVideoFacingMode = undefined;
   localStream = null;
   mediaAssociationStream = null;
   remoteStream = null;
@@ -1039,7 +1042,11 @@ function tracksOf(stream: CallMediaStream | null, kind: MediaKind): CallMediaTra
 /** Device choice belongs to the call, including while its camera track is stopped. */
 function rememberSelectedCamera(track: CallMediaTrack | undefined, fallback?: string): void {
   let actualDeviceId: string | undefined;
-  try { actualDeviceId = track?.getSettings?.().deviceId; } catch { /* retain the acknowledged requested device */ }
+  try {
+    const settings = track?.getSettings?.();
+    actualDeviceId = settings?.deviceId;
+    if (nativeCameraDirections(Platform.OS) && (settings?.facingMode === 'user' || settings?.facingMode === 'environment')) selectedVideoFacingMode = settings.facingMode;
+  } catch { /* retain the acknowledged requested device */ }
   selectedVideoDeviceId = actualDeviceId || fallback || selectedVideoDeviceId;
 }
 
@@ -1053,15 +1060,14 @@ export async function acquireCallPreviewMedia(media: CallMediaPreferences): Prom
 }
 
 function mediaConstraints(media: CallMediaPreferences): MediaStreamConstraints {
-  return { audio: media.audio, video: media.video && media.videoDeviceId
-    ? {deviceId: {exact: media.videoDeviceId}} : media.video };
+  return { audio: media.audio, video: media.video && (media.videoDeviceId || media.videoFacingMode)
+    ? {...(media.videoDeviceId ? {deviceId: {exact: media.videoDeviceId}} : {}),
+      ...(media.videoFacingMode ? {facingMode: media.videoFacingMode} : {})} : media.video };
 }
 
-export async function listCallVideoInputs(): Promise<Array<{deviceId: string; label: string}>> {
+export async function listCallVideoInputs(): Promise<CallVideoInput[]> {
   const devices = await loadWebRtc()?.mediaDevices.enumerateDevices?.() ?? [];
-  return devices.filter((device, index) => device.kind === 'videoinput' && !!device.deviceId &&
-    devices.findIndex((other) => other.kind === 'videoinput' && other.deviceId === device.deviceId) === index)
-    .map((device) => ({deviceId: device.deviceId, label: device.label ?? ''}));
+  return callVideoInputs(devices, nativeCameraDirections(Platform.OS));
 }
 
 /** Reserve the media sections once. Enabling devices later only replaces tracks. */
@@ -1109,8 +1115,7 @@ export async function refreshCallCameraAvailability(): Promise<boolean> {
   try {
     const devices = await loadWebRtc()?.mediaDevices.enumerateDevices?.() ?? [];
     if (callGeneration !== generation || pc !== connection) return false;
-    cameraDevices = devices.filter((device, index) => device.kind === 'videoinput' && !!device.deviceId &&
-      devices.findIndex((other) => other.kind === 'videoinput' && other.deviceId === device.deviceId) === index);
+    cameraDevices = callVideoInputs(devices, nativeCameraDirections(Platform.OS));
     canSwitchCamera = cameraDevices.length > 1 && mediaEnabled(localStream, 'video');
   } catch {
     if (callGeneration !== generation || pc !== connection) return false;
@@ -1180,6 +1185,7 @@ async function setCallMediaEnabled(kind: MediaKind, enabled: boolean): Promise<b
       if (!wrtc) return false;
       acquired = await wrtc.mediaDevices.getUserMedia(mediaConstraints({
         audio: kind === 'audio', video: kind === 'video', videoDeviceId: selectedVideoDeviceId,
+        videoFacingMode: selectedVideoFacingMode,
       })) as CallMediaStream;
       const track = tracksOf(acquired, kind)[0];
       if (!track || !current()) { disposeOwnedStream(acquired); return false; }
@@ -2288,6 +2294,7 @@ export async function initiateCall(peerPubB64: string, peerName: string, isVideo
     startedAt: Date.now(),
   };
   selectedVideoDeviceId = selectedMedia.videoDeviceId;
+  selectedVideoFacingMode = selectedMedia.videoFacingMode;
   clearRemoteStream();
   emit();
   const abort = (): void => {
@@ -2419,6 +2426,7 @@ export async function acceptCall(media: CallMediaPreferences = MEDIA_OFF, signal
     }
 
     selectedVideoDeviceId = selectedMedia.videoDeviceId;
+    selectedVideoFacingMode = selectedMedia.videoFacingMode;
     const freshStream = selectedMedia.audio || selectedMedia.video
       ? await wrtc.mediaDevices.getUserMedia(mediaConstraints(selectedMedia)) as CallMediaStream : null;
     // v4.32.128 (AUDIT): re-check call state after async getUserMedia —
@@ -2576,13 +2584,12 @@ export async function switchCamera(): Promise<boolean> {
     if (!current() || !await refreshCallCameraAvailability() || !current()) return false;
     const track = tracksOf(localStream, 'video')[0];
     const settings = track?.getSettings?.();
-    const index = cameraDevices.findIndex((device) => device.deviceId === settings?.deviceId);
-    const target = cameraDevices[(index + 1) % cameraDevices.length];
+    const target = nextCallCamera(cameraDevices, settings?.deviceId, nativeCameraDirections(Platform.OS) ? settings?.facingMode : undefined);
     if (!track || !target) return false;
     let acquired: CallMediaStream | null = null;
     try {
       if (Platform.OS !== 'web' && track.applyConstraints) {
-        await track.applyConstraints({deviceId: target.deviceId});
+        await track.applyConstraints(cameraSwitchConstraints(target, nativeCameraDirections(Platform.OS), settings));
         if (!current()) return false;
         rememberSelectedCamera(track, target.deviceId);
         emitMedia();
@@ -2591,7 +2598,8 @@ export async function switchCamera(): Promise<boolean> {
       const sender = mediaSenders.video;
       const wrtc = loadWebRtc();
       if (!sender || !wrtc) return false;
-      acquired = await wrtc.mediaDevices.getUserMedia({ audio: false, video: {deviceId: {exact: target.deviceId}} }) as CallMediaStream;
+      acquired = await wrtc.mediaDevices.getUserMedia({ audio: false, video: Platform.OS !== 'web'
+        ? cameraSwitchConstraints(target, nativeCameraDirections(Platform.OS), settings) : {deviceId: {exact: target.deviceId}} }) as CallMediaStream;
       const replacement = tracksOf(acquired, 'video')[0];
       if (!replacement || !current()) { disposeOwnedStream(acquired); return false; }
       replacement.enabled = false;

@@ -3,7 +3,7 @@
     "name": "AirChat",
     "slug": "airchat",
     "owner": "dobropalm",
-    "version": "4.32.1105",
+    "version": "4.32.1106",
     "scheme": "airchat",
     "plugins": [
       "./plugins/withFirebaseModularHeaders",
@@ -21,7 +21,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "tech.dobropalm.airchat",
-      "buildNumber": "1105",
+      "buildNumber": "1106",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "AirChat \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 \u043a\u0430\u043c\u0435\u0440\u0443 \u0434\u043b\u044f \u0441\u044a\u0451\u043c\u043a\u0438 \u0444\u043e\u0442\u043e \u0438 \u0432\u0438\u0434\u0435\u043e \u0432 \u0447\u0430\u0442\u0430\u0445.",
@@ -55,7 +55,7 @@
         "android.permission.USE_FULL_SCREEN_INTENT"
       ],
       "googleServicesFile": "./google-services.json",
-      "versionCode": 1105,
+      "versionCode": 1106,
       "adaptiveIcon": {
         "backgroundColor": "#0B0B12",
         "foregroundImage": "./assets/android-icon-foreground.png",
