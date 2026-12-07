@@ -6,6 +6,30 @@ transitive parents; it is not a count of independently reachable client flaws.
 Do not use `npm audit fix --force`: its suggested Expo/Jest/Firebase downgrades
 are incompatible with this project's native SDK.
 
+## December 7 candidate 1104: residual alerts remain
+
+The existing December 7 root audit snapshot contains **28 affected dependency
+entries: 2 critical, 8 high and 18 moderate**. The October 24 count below is
+historical. The dependency graph is unchanged for 1104; only release-version
+fields changed in package.json/package-lock.json. These counts describe the
+recorded root audit, not a new scan or the separate default-branch GitHub count.
+
+The exact Android and iOS 1104 APK/IPA, their embedded Hermes bundles, maps and
+selected package branches were examined again. The scoped critical/high leaves
+remain outside the production native client paths, including the Node WebSocket
+implementation: native signaling selects the global/native WebSocket adapter.
+This establishes a bounded runtime-reachability result, not a package fix,
+advisory dismissal or clean audit. The 18 moderate entries are incompletely
+assessed; earlier web-artifact results also do not certify every later export.
+Retain the complete audit/artifact evidence in the private release records.
+
+A proposed TURN daemon is an additional infrastructure dependency. Its exact
+artifact and distribution backports must be checked against upstream advisories
+before deployment. The investigated old 4.6.1 distribution package is blocked;
+a newer runtime remains subject to provenance, dependency and operational tests.
+No daemon is installed by the client/server lease code. See
+[relay deployment and acceptance gates](turn-fallback.md).
+
 ## Maintained compatibility fixes
 
 - React Navigation core 7.22.1+ removed its `query-string` dependency. Use the
