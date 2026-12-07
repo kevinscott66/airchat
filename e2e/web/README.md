@@ -96,7 +96,7 @@ public contact link. Contact addition uses the UI after the companion is ready.
 
 The owned PTY accepts JSON lines with predefined actions only: `status`,
 `contact`, `press` with a known call control label, `snapshot`/`screenshot` with a
-simple artifact name, and `stop`. There is no HTTP command server or arbitrary
+simple artifact name, a fixed named `viewport`, and `stop`. There is no HTTP command server or arbitrary
 evaluation command. `resources.json` records exact owned PIDs, profile, origin
 and setup stage. The process remains running until the coordinated test ends.
 
@@ -115,6 +115,14 @@ but not ICE/media: host candidates were exchanged, no srflx/relay or RTP arrived
 and the browser eventually closed its connection. Android stayed alive through
 the observed MicON hangup. The exact Android prejoin MicON→Join sequence was not
 proven in that attempt, so native connected-media acceptance remains incomplete.
+
+`companion-observe.js <task-evidence-directory> <artifact-name>` is a read-only
+observer for that exact owned process/profile. It records ICE address classes,
+private-subnet overlap as a boolean, transport state and available audio energy
+statistics. It never writes raw candidate addresses/names or SDP. Bounded mDNS
+resolution is attempted only while the observed PC is active; a post-close
+lookup cannot establish resolution during the call. It does not reload the
+application, change ICE/TLS/network configuration or expose an evaluation endpoint.
 
 ## Public-site manual acceptance, 24 October 2026
 
