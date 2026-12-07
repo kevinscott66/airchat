@@ -128,7 +128,7 @@ import { usePresence } from '../hooks/usePresence';
 import { setActiveChatDid } from '../../notifications/pushNotifications';
 import { NOTIFICATION_SMALL_ICON } from '../../notifications/notificationIcon';
 import { publicKeyToDidKey, didFromPubB64 } from '../../core/identity/did';
-import { initiateCall } from '../../core/social/callService';
+import { prepareOutgoingCall as initiateCall } from '../callPreparation';
 import { callStartText } from '../callStartText';
 import { GifPickerModal, isGifMessage, parseGifUrl, GifBubble, isGifSearchAvailable } from '../components/GifPicker';
 import { getActiveLiveLoc, isLiveLocMessage, makeLiveLocText, startLiveLocSession, stopLiveLocSession } from '../../core/social/liveLocationService';

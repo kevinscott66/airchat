@@ -2,11 +2,12 @@ import fs from 'fs';
 import path from 'path';
 
 const overlay = fs.readFileSync(path.join(__dirname, '..', 'components', 'CallOverlay.tsx'), 'utf8');
+const view = fs.readFileSync(path.join(__dirname, '..', 'components', 'callMediaView.ts'), 'utf8');
 const service = fs.readFileSync(path.join(__dirname, '..', '..', 'core', 'social', 'callService.ts'), 'utf8');
 
 describe('call media UI contract', () => {
   it('renders WebRTC video only for video calls and subscribes to media snapshots', () => {
-    expect(overlay).toContain("require('react-native-webrtc').RTCView");
+    expect(view).toContain("require('react-native-webrtc')");
     // Раньше здесь проверялся безусловный выход по `Platform.OS === 'web'`.
     // Он стоял не потому, что в браузере не бывает видеозвонка, а потому, что
     // нативного `react-native-webrtc` там нет и require падал. С веб-портом
@@ -23,7 +24,7 @@ describe('call media UI contract', () => {
     // не заведено, и такое утверждение падало бы на объяснении, ПОЧЕМУ проверку
     // по платформе убрали. Утверждать надо наличие нужного, а не отсутствие
     // упоминания ненужного.
-    expect(overlay).toMatch(/try \{[\s\S]*?require\('react-native-webrtc'\)[\s\S]*?\} catch \{[\s\S]*?return null;/);
+    expect(view).toMatch(/try \{[\s\S]*?require\('react-native-webrtc'\)[\s\S]*?\} catch \{[\s\S]*?return null;/);
     expect(overlay).toContain('subscribeCallMedia');
     expect(overlay).toContain('getCallMediaStreams');
     expect(overlay).toContain('call.isVideo ?');
@@ -32,10 +33,12 @@ describe('call media UI contract', () => {
   });
 
   it('keeps the expected video controls visible in the overlay contract', () => {
-    expect(overlay).toContain('toggleMute');
-    expect(overlay).toContain('toggleCamera');
+    expect(overlay).toContain('setCallAudioEnabled');
+    expect(overlay).toContain('setCallVideoEnabled');
     expect(overlay).toContain('switchCamera');
-    expect(overlay).toContain('hasLocalVideoTrack');
+    expect(overlay).toContain('media.canSwitchCamera');
+    expect(overlay).toContain('remoteVideoCandidate');
+    expect(overlay).toContain('readyVideoUrl === remoteUrl');
     expect(overlay).toContain('camera-reverse');
     expect(overlay).toContain('Камера выключена');
     expect(overlay).toContain('remoteUrl');

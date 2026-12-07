@@ -11,6 +11,7 @@ The cloud-vault service has two separate storage interfaces: an encrypted backup
 snapshot per account and the live SQLite sync API with entity snapshots, cursors
 and tombstones. Media ciphertext lives in files referenced by SQLite. Signaling
 handles WebRTC discovery and bounded missed-call delivery, not account sync.
+Voice/video capture and playback ownership are described in [call media](call-media.md).
 
 ## Server entities
 

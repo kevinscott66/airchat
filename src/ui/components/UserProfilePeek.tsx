@@ -83,7 +83,7 @@ import {
 import { setMuted as muteSet, unmute as muteUnset } from '../../core/notifications/muteStore';
 import { setDisappearAndSync } from '../../core/social/disappearSync';
 import { BLOCK_CONFIRM_BODY, BLOCK_CONFIRM_TITLE, BLOCK_NOT_SAVED_OFF, BLOCK_NOT_SAVED_ON, rateLimiter } from '../../core/security/rateLimiter';
-import { initiateCall } from '../../core/social/callService';
+import { prepareOutgoingCall as initiateCall } from '../callPreparation';
 import { callStartText } from '../callStartText';
 import { copyGuardView } from '../../core/social/copyGuard';
 import { setCopyGuardAndSync } from '../../core/social/copyGuardSync';

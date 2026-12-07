@@ -19,6 +19,7 @@
  * `getUserMedia` тогда отклоняется явной ошибкой, а не падает на undefined.
  */
 import React, { useEffect, useRef } from 'react';
+import { StyleSheet } from 'react-native';
 
 type StyleProp = Record<string, unknown> | Array<unknown> | undefined;
 
@@ -30,6 +31,7 @@ type StyleProp = Record<string, unknown> | Array<unknown> | undefined;
  * который зовёт RTCView при размонтировании.
  */
 const streamRegistry = new Map<string, MediaStream>();
+const playbackElements = new Map<string, Set<HTMLVideoElement>>();
 
 const STREAM_URL_PREFIX = 'airchat-stream:';
 
@@ -62,6 +64,9 @@ export type RTCViewProps = {
   mirror?: boolean;
   zOrder?: number;
   accessibilityLabel?: string;
+  muted?: boolean;
+  onDimensionsChange?: (event: { nativeEvent: { width: number; height: number } }) => void;
+  onPlaybackBlocked?: () => void;
 };
 
 export function RTCView({
@@ -71,23 +76,46 @@ export function RTCView({
   mirror = false,
   zOrder,
   accessibilityLabel,
+  muted = false,
+  onDimensionsChange,
+  onPlaybackBlocked,
 }: RTCViewProps): React.ReactElement {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const callbacks = useRef({ onDimensionsChange, onPlaybackBlocked });
+  callbacks.current = { onDimensionsChange, onPlaybackBlocked };
 
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
     const stream = resolveStream(streamURL);
     el.srcObject = stream;
+    el.muted = muted;
+    if (streamURL) {
+      const elements = playbackElements.get(streamURL) ?? new Set<HTMLVideoElement>();
+      elements.add(el);
+      playbackElements.set(streamURL, elements);
+    }
     if (stream) {
       // autoplay без явного play() блокируется, если вкладка ещё не получала
       // жеста; отказ здесь не фатален — кадр появится после первого клика.
-      void el.play().catch(() => undefined);
+      void el.play().catch((error: unknown) => {
+        if (el.srcObject === stream && error instanceof Error && error.name === 'NotAllowedError') callbacks.current.onPlaybackBlocked?.();
+      });
     }
     return () => {
       el.srcObject = null;
+      if (streamURL) {
+        const elements = playbackElements.get(streamURL);
+        elements?.delete(el);
+        if (!elements?.size) playbackElements.delete(streamURL);
+      }
     };
-  }, [streamURL]);
+  }, [streamURL, muted]);
+
+  const dimensions = (): void => {
+    const el = videoRef.current;
+    if (el && el.videoWidth > 0 && el.videoHeight > 0) callbacks.current.onDimensionsChange?.({ nativeEvent: { width: el.videoWidth, height: el.videoHeight } });
+  };
 
   return (
     <video
@@ -96,8 +124,11 @@ export function RTCView({
       autoPlay
       playsInline
       // Локальный превью всегда без звука, иначе получается эхо; удалённый
-      // поток звучит. Отличаем по mirror — им помечают именно свою камеру.
-      muted={mirror}
+      // поток звучит. Зеркальность независима от звука (включая заднюю камеру).
+      muted={muted}
+      onLoadedData={dimensions}
+      onPlaying={dimensions}
+      onResize={dimensions}
       style={{
         objectFit,
         transform: mirror ? 'scaleX(-1)' : undefined,
@@ -105,7 +136,7 @@ export function RTCView({
         width: '100%',
         height: '100%',
         backgroundColor: 'transparent',
-        ...(style as React.CSSProperties),
+        ...(StyleSheet.flatten(style) as React.CSSProperties),
       }}
     />
   );
@@ -142,6 +173,14 @@ export const mediaDevices = {
  */
 export function removeStream(streamURL: string): void {
   streamRegistry.delete(streamURL);
+}
+
+/** Called directly from the user's audio-playback button after autoplay denial. */
+export async function resumePlayback(streamURL: string): Promise<boolean> {
+  const elements = [...(playbackElements.get(streamURL) ?? [])];
+  if (!elements.length) return false;
+  const results = await Promise.allSettled(elements.map((element) => element.play()));
+  return results.every((result) => result.status === 'fulfilled');
 }
 
 const G = globalThis as unknown as {
@@ -182,4 +221,6 @@ export default {
   RTCView,
   mediaDevices,
   registerGlobals,
+  removeStream,
+  resumePlayback,
 };

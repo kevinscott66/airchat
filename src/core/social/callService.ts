@@ -34,13 +34,13 @@ import type { KeyPairBytes } from '../crypto/keyManager';
  * SecurityException on denial that surfaces as an async reject; we want a
  * clean boolean answer BEFORE committing state changes + UI side-effects.
  */
-async function ensureCallPermissions(isVideo: boolean): Promise<boolean> {
+async function ensureCallPermissions(media: CallMediaPreferences): Promise<boolean> {
+  if (!media.audio && !media.video) return true;
   if (Platform.OS !== 'android') return true;
   try {
-    const perms: Array<(typeof PermissionsAndroid.PERMISSIONS)[keyof typeof PermissionsAndroid.PERMISSIONS]> = [
-      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-    ];
-    if (isVideo) perms.push(PermissionsAndroid.PERMISSIONS.CAMERA);
+    const perms: Array<(typeof PermissionsAndroid.PERMISSIONS)[keyof typeof PermissionsAndroid.PERMISSIONS]> = [];
+    if (media.audio) perms.push(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+    if (media.video) perms.push(PermissionsAndroid.PERMISSIONS.CAMERA);
     const res = await PermissionsAndroid.requestMultiple(perms);
     return perms.every((p) => res[p] === PermissionsAndroid.RESULTS.GRANTED);
   } catch (e) {
@@ -79,11 +79,28 @@ export type CallInfo = {
  * and handshake remain private to this service; consumers only observe the
  * streams and toggle local tracks.
  */
+export type CallMediaPreferences = { audio: boolean; video: boolean; videoDeviceId?: string };
+const MEDIA_OFF: CallMediaPreferences = { audio: false, video: false };
+export type CallMediaTrack = {
+  id?: string;
+  kind?: string;
+  enabled: boolean;
+  readyState?: string;
+  stop(): void;
+  release?: () => void;
+  facing?: string;
+  _switchCamera?: () => void;
+  applyConstraints?: (constraints: MediaTrackConstraints) => Promise<void>;
+  getSettings?: () => MediaTrackSettings;
+};
 export type CallMediaStream = {
   toURL?: () => string;
-  getTracks?: () => Array<{ stop(): void }>;
-  getAudioTracks?: () => Array<{ enabled: boolean }>;
-  getVideoTracks?: () => Array<{ enabled: boolean; facing?: string; _switchCamera?: () => void }>;
+  getTracks?: () => CallMediaTrack[];
+  getAudioTracks?: () => CallMediaTrack[];
+  getVideoTracks?: () => CallMediaTrack[];
+  addTrack?: (track: CallMediaTrack) => void;
+  removeTrack?: (track: CallMediaTrack) => void;
+  release?: (releaseTracks?: boolean) => void;
 };
 
 export type CallMediaState = {
@@ -91,6 +108,7 @@ export type CallMediaState = {
   remoteStream: CallMediaStream | null;
   localAudioEnabled: boolean;
   localVideoEnabled: boolean;
+  canSwitchCamera: boolean;
 };
 
 /**
@@ -121,11 +139,13 @@ type CallSignaling = {
 };
 
 type WrtcModule = {
+  MediaStream?: new (tracks?: CallMediaTrack[]) => CallMediaStream;
+  removeStream?: (url: string) => void;
   RTCPeerConnection: new (cfg: RTCConfiguration) => RTCPeerConnection;
   RTCSessionDescription: new (init: RTCSessionDescriptionInit) => RTCSessionDescription;
   RTCIceCandidate: new (init: RTCIceCandidateInit) => RTCIceCandidate;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  mediaDevices: { getUserMedia(constraints: any): Promise<any> };
+  mediaDevices: { getUserMedia(constraints: any): Promise<any>; enumerateDevices?: () => Promise<Array<{kind: string; deviceId: string; label?: string}>> };
 };
 
 function loadWebRtc(): WrtcModule | null {
@@ -697,6 +717,15 @@ let pc: RTCPeerConnection | null = null;
 let iceConnectedAt: number | null = null;
 let localStream: CallMediaStream | null = null;
 let remoteStream: CallMediaStream | null = null;
+let ownsRemoteStream = false;
+type MediaKind = 'audio' | 'video';
+type MediaSender = { track: CallMediaTrack | null; replaceTrack(track: CallMediaTrack | null): Promise<void> };
+type MediaTransceiver = { sender: MediaSender; receiver: {track?: CallMediaTrack | null}; direction: string; stopped?: boolean };
+const mediaSenders: Partial<Record<MediaKind, MediaSender>> = {};
+const mediaRequests: Record<MediaKind, number> = { audio: 0, video: 0 };
+const mediaOperations: Record<MediaKind, Promise<unknown>> = { audio: Promise.resolve(), video: Promise.resolve() };
+let cameraDevices: Array<{kind: string; deviceId: string}> = [];
+let canSwitchCamera = false;
 let signaling: WebRTCSignaling | null = null;
 let signalingRegistered = false;
 let serviceEpoch = 0;
@@ -705,6 +734,7 @@ const mediaListeners = new Set<CallMediaListener>();
 
 // Pending incoming offer (stored until user accepts)
 let pendingOffer: { fromPubB64: string; fromName: string; sdp: string; isVideo: boolean; callId: string } | null = null;
+let acceptingCallId: string | null = null;
 
 // v4.32.142 (AUDIT P1 T2): handle to the 2500ms 'ended'→null reset timer armed
 // by _hangup. A new incoming OFFER that arrives during this post-hangup window
@@ -859,7 +889,7 @@ function emit(): void {
 
 function mediaEnabled(stream: CallMediaStream | null, kind: 'audio' | 'video'): boolean {
   const tracks = kind === 'audio' ? stream?.getAudioTracks?.() : stream?.getVideoTracks?.();
-  return tracks?.[0]?.enabled ?? true;
+  return tracks?.some((track) => track.enabled && track.readyState !== 'ended') ?? false;
 }
 
 function getMediaSnapshot(): CallMediaState {
@@ -868,6 +898,7 @@ function getMediaSnapshot(): CallMediaState {
     remoteStream,
     localAudioEnabled: mediaEnabled(localStream, 'audio'),
     localVideoEnabled: mediaEnabled(localStream, 'video'),
+    canSwitchCamera,
   };
 }
 
@@ -882,13 +913,20 @@ function stopStream(stream: CallMediaStream | null): void {
   if (!stream?.getTracks) return;
   try {
     for (const track of stream.getTracks()) {
-      try { track.stop(); } catch { /* ignore individual native track failures */ }
+      stopTrack(track);
     }
   } catch { /* ignore malformed native stream objects */ }
 }
 
+function stopTrack(track: CallMediaTrack): void {
+  try { track.stop(); } catch { /* ignore individual native track failures */ }
+  try { track.release?.(); } catch { /* native local source disposal is best effort */ }
+}
+
 function clearRemoteStream(): void {
   stopStream(remoteStream);
+  if (ownsRemoteStream) releaseStream(remoteStream);
+  ownsRemoteStream = false;
   remoteStream = null;
   emitMedia();
 }
@@ -897,6 +935,15 @@ function cleanupCallResources(): void {
   const oldLocalStream = localStream;
   const oldRemoteStream = remoteStream;
   const oldPc = pc;
+  acceptingCallId = null;
+  mediaRequests.audio += 1;
+  mediaRequests.video += 1;
+  mediaOperations.audio = Promise.resolve();
+  mediaOperations.video = Promise.resolve();
+  delete mediaSenders.audio;
+  delete mediaSenders.video;
+  canSwitchCamera = false;
+  cameraDevices = [];
   localStream = null;
   remoteStream = null;
   pc = null;
@@ -914,7 +961,187 @@ function cleanupCallResources(): void {
   }
   stopStream(oldLocalStream);
   if (oldRemoteStream !== oldLocalStream) stopStream(oldRemoteStream);
-  if (oldLocalStream || oldRemoteStream) emitMedia();
+  releaseStream(oldLocalStream);
+  if (ownsRemoteStream) releaseStream(oldRemoteStream);
+  ownsRemoteStream = false;
+  emitMedia();
+}
+
+/** Release only a native wrapper; the sender/receiver can still own its tracks. */
+function releaseStream(stream: CallMediaStream | null): void {
+  try {
+    const wrtc = loadWebRtc();
+    // The browser registry belongs to media ownership, not to an RTCView:
+    // several views may share a stream, and wrapper-only streams may have no view.
+    if (wrtc?.removeStream) {
+      const url = stream?.toURL?.();
+      if (url) wrtc.removeStream(url);
+    }
+  } catch { /* browser registry cleanup is best effort */ }
+  try { stream?.release?.(false); } catch { /* native teardown is best effort */ }
+}
+
+function tracksOf(stream: CallMediaStream | null, kind: MediaKind): CallMediaTrack[] {
+  return (kind === 'audio' ? stream?.getAudioTracks?.() : stream?.getVideoTracks?.()) ?? [];
+}
+
+/** No call state or signaling is touched. The preview owner must stop the result. */
+export async function acquireCallPreviewMedia(media: CallMediaPreferences): Promise<CallMediaStream | null> {
+  if (!media.audio && !media.video) return null;
+  if (!await ensureCallPermissions(media)) throw new Error('call_media_permission_denied');
+  const wrtc = loadWebRtc();
+  if (!wrtc) throw new Error('call_media_unavailable');
+  return await wrtc.mediaDevices.getUserMedia(mediaConstraints(media)) as CallMediaStream;
+}
+
+function mediaConstraints(media: CallMediaPreferences): MediaStreamConstraints {
+  return { audio: media.audio, video: media.video && media.videoDeviceId
+    ? {deviceId: {exact: media.videoDeviceId}} : media.video };
+}
+
+export async function listCallVideoInputs(): Promise<Array<{deviceId: string; label: string}>> {
+  const devices = await loadWebRtc()?.mediaDevices.enumerateDevices?.() ?? [];
+  return devices.filter((device, index) => device.kind === 'videoinput' && !!device.deviceId &&
+    devices.findIndex((other) => other.kind === 'videoinput' && other.deviceId === device.deviceId) === index)
+    .map((device) => ({deviceId: device.deviceId, label: device.label ?? ''}));
+}
+
+/** Reserve the media sections once. Enabling devices later only replaces tracks. */
+async function configureMediaSenders(connection: RTCPeerConnection, isVideo: boolean): Promise<Partial<Record<MediaKind, MediaSender>>> {
+  const stream = localStream;
+  const senders: Partial<Record<MediaKind, MediaSender>> = {};
+  const mediaPc = connection as unknown as {
+    addTransceiver?: (source: MediaKind | CallMediaTrack, init: {direction: string; streams?: CallMediaStream[]}) => MediaTransceiver;
+    getTransceivers?: () => MediaTransceiver[];
+    addTrack: (track: CallMediaTrack, stream: CallMediaStream) => MediaSender;
+  };
+  for (const kind of (isVideo ? ['audio', 'video'] : ['audio']) as MediaKind[]) {
+    const track = tracksOf(stream, kind)[0];
+    if (!mediaPc.addTransceiver) {
+      // Older adapters support joining with existing media, but cannot enable
+      // an absent track later without renegotiation. Production adapters use Unified Plan.
+      if (track && stream) senders[kind] = mediaPc.addTrack(track, stream);
+      continue;
+    }
+    const existing = mediaPc.getTransceivers?.().find((item) => !item.stopped && item.receiver.track?.kind === kind);
+    if (existing) {
+      existing.direction = 'sendrecv';
+      senders[kind] = existing.sender;
+      if (track) {
+        await existing.sender.replaceTrack(track);
+        if (existing.sender.track !== track) throw new Error('call_media_replace_failed');
+      }
+    } else {
+      senders[kind] = mediaPc.addTransceiver(track ?? kind, {
+        direction: 'sendrecv', ...(stream ? {streams: [stream]} : {}),
+      }).sender;
+    }
+  }
+  return senders;
+}
+
+/** Device labels may be hidden before consent; unknown or one camera means no flip. */
+export async function refreshCallCameraAvailability(): Promise<boolean> {
+  const generation = callGeneration;
+  const connection = pc;
+  try {
+    const devices = await loadWebRtc()?.mediaDevices.enumerateDevices?.() ?? [];
+    if (callGeneration !== generation || pc !== connection) return false;
+    cameraDevices = devices.filter((device, index) => device.kind === 'videoinput' && !!device.deviceId &&
+      devices.findIndex((other) => other.kind === 'videoinput' && other.deviceId === device.deviceId) === index);
+    canSwitchCamera = cameraDevices.length > 1 && mediaEnabled(localStream, 'video');
+  } catch {
+    if (callGeneration !== generation || pc !== connection) return false;
+    canSwitchCamera = false;
+  }
+  emitMedia();
+  return canSwitchCamera;
+}
+
+function installLocalTrack(kind: MediaKind, track: CallMediaTrack, acquired: CallMediaStream): void {
+  const previous = localStream;
+  const replaced = tracksOf(previous, kind);
+  const retained = (previous?.getTracks?.() ?? []).filter((item) => !replaced.includes(item));
+  const Stream = loadWebRtc()?.MediaStream;
+  if (Stream) localStream = new Stream([...retained, track]);
+  else if (!previous) localStream = acquired;
+  else {
+    if (!previous.addTrack) throw new Error('call_media_stream_update_unavailable');
+    replaced.forEach((item) => previous.removeTrack?.(item));
+    previous.addTrack(track);
+  }
+  replaced.forEach(stopTrack);
+  if (previous !== localStream) releaseStream(previous);
+  if (acquired !== localStream) releaseStream(acquired);
+  emitMedia();
+}
+
+async function setCallMediaEnabled(kind: MediaKind, enabled: boolean): Promise<boolean> {
+  const generation = callGeneration;
+  const connection = pc;
+  const request = ++mediaRequests[kind];
+  // Privacy takes effect immediately, even while a previous acquisition is pending.
+  if (!enabled) {
+    tracksOf(localStream, kind).forEach((track) => { track.enabled = false; });
+    if (kind === 'video') canSwitchCamera = false;
+    emitMedia();
+  }
+  const current = (): boolean => callGeneration === generation && pc === connection && !!connection &&
+    mediaRequests[kind] === request && (currentCall?.state === 'outgoing' || currentCall?.state === 'connected');
+  const operation = mediaOperations[kind].catch(() => undefined).then(async () => {
+    if (!current() || (kind === 'video' && !currentCall?.isVideo)) return false;
+    const sender = mediaSenders[kind];
+    if (!sender?.replaceTrack) return false;
+    if (!enabled) {
+      try { await sender.replaceTrack(null); } catch { /* disabled tracks remain private even on detach failure */ }
+      if (!current()) return false;
+      const old = tracksOf(localStream, kind);
+      old.forEach((track) => {
+        localStream?.removeTrack?.(track);
+        stopTrack(track);
+      });
+      if (!localStream?.getTracks?.().length) {
+        releaseStream(localStream);
+        localStream = null;
+      }
+      emitMedia();
+      return false;
+    }
+    if (mediaEnabled(localStream, kind)) return true;
+    let acquired: CallMediaStream | null = null;
+    try {
+      if (!await ensureCallPermissions({audio: kind === 'audio', video: kind === 'video'}) || !current()) return false;
+      const wrtc = loadWebRtc();
+      if (!wrtc) return false;
+      acquired = await wrtc.mediaDevices.getUserMedia({ audio: kind === 'audio', video: kind === 'video' }) as CallMediaStream;
+      const track = tracksOf(acquired, kind)[0];
+      if (!track || !current()) { stopStream(acquired); releaseStream(acquired); return false; }
+      track.enabled = false;
+      await sender.replaceTrack(track);
+      // RNWebRTC124 swallows native replaceTrack errors; track identity is the acknowledgement.
+      if (!current() || sender.track !== track) { stopStream(acquired); releaseStream(acquired); return false; }
+      track.enabled = true;
+      installLocalTrack(kind, track, acquired);
+      if (kind === 'video') await refreshCallCameraAvailability();
+      return current() && mediaEnabled(localStream, kind);
+    } catch (e) {
+      stopStream(acquired);
+      releaseStream(acquired);
+      log.warn('call_media_enable_failed', {kind, err: e instanceof Error ? e.message : String(e)});
+      if (current()) emitMedia();
+      return false;
+    }
+  });
+  mediaOperations[kind] = operation;
+  return operation;
+}
+
+/** Returns the actual local enabled state; permission denial keeps the device off. */
+export function setCallAudioEnabled(enabled: boolean): Promise<boolean> {
+  return setCallMediaEnabled('audio', enabled);
+}
+export function setCallVideoEnabled(enabled: boolean): Promise<boolean> {
+  return setCallMediaEnabled('video', enabled);
 }
 
 function setState(state: CallState, extra?: Partial<CallInfo>): void {
@@ -1472,10 +1699,25 @@ async function _createPc(myPub: string, remotePub: string): Promise<RTCPeerConne
   };
   newPc.ontrack = (event: RTCTrackEvent) => {
     if (pc !== newPc) return;
-    const stream = event.streams?.[0] as CallMediaStream | undefined;
-    if (!stream || remoteStream === stream) return;
-    remoteStream = stream;
+    const tracks = [...(remoteStream?.getTracks?.() ?? [])];
+    const incoming = [event.track as unknown as CallMediaTrack, ...(event.streams ?? []).flatMap((stream) =>
+      (stream as unknown as CallMediaStream).getTracks?.() ?? [])].filter(Boolean);
+    for (const track of incoming) {
+      if (!tracks.some((old) => old === track || (!!track.id && old.id === track.id))) tracks.push(track);
+    }
+    const old = remoteStream;
+    const oldOwned = ownsRemoteStream;
+    // A fresh wrapper also makes RTCView rebind when audio preceded video.
+    // event.streams is allowed to be empty for transceivers without an msid.
+    if (wrtc.MediaStream) {
+      remoteStream = new wrtc.MediaStream(tracks);
+      ownsRemoteStream = true;
+    } else {
+      remoteStream = event.streams?.[0] as unknown as CallMediaStream ?? remoteStream;
+      ownsRemoteStream = false;
+    }
     emitMedia();
+    if (oldOwned && old !== remoteStream) releaseStream(old);
   };
   return newPc;
 }
@@ -1887,13 +2129,17 @@ export type CallStartResult =
 /**
  * Initiate an outgoing call to a peer.
  */
-export async function initiateCall(peerPubB64: string, peerName: string, isVideo = false): Promise<CallStartResult> {
+export async function initiateCall(peerPubB64: string, peerName: string, isVideo = false, media: CallMediaPreferences = MEDIA_OFF, signal?: AbortSignal): Promise<CallStartResult> {
+  const selectedMedia = { ...media, audio: media.audio, video: isVideo && media.video };
+  if (signal?.aborted) return 'cancelled';
   const myPub = myPubB64Global;
+  const epoch = serviceEpoch;
   if (!myPub) { log.warn('call_no_my_pub'); return 'no-identity'; }
   // v4.32.318: заблокированному не пишут (sendMessage возвращает отказ) —
   // значит и не звонят. Иначе разговор с тем, кого сам же и заблокировал,
   // начинался бы с половины, которую он не услышит: его ответ не дойдёт.
   await rateLimiter.whenReady();
+  if (signal?.aborted || serviceEpoch !== epoch || myPubB64Global !== myPub) return 'cancelled';
   if (rateLimiter.isBlocked(peerPubB64)) {
     log.info('call_out_blocked', { to: peerPubB64.slice(0, 8) });
     return 'blocked';
@@ -1910,12 +2156,14 @@ export async function initiateCall(peerPubB64: string, peerName: string, isVideo
   }
 
   const sig = await ensureRegistered(myPub);
+  if (signal?.aborted || serviceEpoch !== epoch || myPubB64Global !== myPub) return 'cancelled';
   if (!sig) { log.warn('call_no_signaling'); return 'no-signaling'; }
 
   // v4.32.124 (AUDIT P0 #4): verify RECORD_AUDIO / CAMERA BEFORE state flips.
   // Denial used to crash inside getUserMedia; now we fail fast with no
   // half-initialised `outgoing` state leaking to the UI.
-  const permsOk = await ensureCallPermissions(isVideo);
+  const permsOk = await ensureCallPermissions(selectedMedia);
+  if (signal?.aborted || serviceEpoch !== epoch || myPubB64Global !== myPub) return 'cancelled';
   if (!permsOk) {
     log.warn('call_permissions_denied', { isVideo });
     return 'no-permission';
@@ -1973,17 +2221,23 @@ export async function initiateCall(peerPubB64: string, peerName: string, isVideo
   };
   clearRemoteStream();
   emit();
+  const abort = (): void => {
+    if (callGeneration === generation && activeCallId === callId) void _hangup('unanswered', 'call_start_cancelled');
+  };
+  signal?.addEventListener('abort', abort, {once: true});
 
   try {
+    if (signal?.aborted) { abort(); return 'cancelled'; }
+    if (callGeneration !== generation || currentCall?.state !== 'outgoing') return 'cancelled';
     // Get local media
-    const freshStream = await wrtc.mediaDevices.getUserMedia({ audio: true, video: isVideo });
+    const freshStream = selectedMedia.audio || selectedMedia.video
+      ? await wrtc.mediaDevices.getUserMedia(mediaConstraints(selectedMedia)) as CallMediaStream : null;
     // v4.32.177: stale-check. Если между getUserMedia и этой точкой юзер hangup'нул
     // (currentCall сброшен в _hangup), микрофон/камера должны остаться выключены.
     // Раньше мы всё равно присваивали localStream и треки продолжали стримить.
     if (callGeneration !== generation || !currentCall || currentCall.state !== 'outgoing') {
-      try {
-        (freshStream as { getTracks(): Array<{ stop(): void }> }).getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
-      } catch { /* ignore */ }
+      stopStream(freshStream);
+      releaseStream(freshStream);
       log.info('call_initiate_stale_abort');
       return 'cancelled';
     }
@@ -1997,12 +2251,10 @@ export async function initiateCall(peerPubB64: string, peerName: string, isVideo
     pc = createdPc;
     if (!pc) throw new Error('no_pc');
 
-    // Add local tracks
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
-    localStream?.getTracks?.().forEach((track) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
-      (pc as any).addTrack(track, localStream);
-    });
+    const senders = await configureMediaSenders(pc, isVideo);
+    if (callGeneration !== generation || pc !== createdPc || currentCall?.state !== 'outgoing') return 'cancelled';
+    Object.assign(mediaSenders, senders);
+    void refreshCallCameraAvailability();
 
     // Create offer
     const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: isVideo });
@@ -2019,6 +2271,7 @@ export async function initiateCall(peerPubB64: string, peerName: string, isVideo
     const offerBody = await sealCallEnvelope(mySigningPair, myPub, {
       kind: 'offer', to: peerPubB64, callId, sdp: offer.sdp ?? '', isVideo,
     });
+    if (callGeneration !== generation || pc !== createdPc || currentCall?.state !== 'outgoing') return 'cancelled';
     sig.sendOffer(myPub, peerPubB64, offerBody);
     outgoingOffer = { myPub, peerPubB64, body: offerBody };
     // Разбудить телефон, которого может не быть в сети. Уходят только номер
@@ -2038,55 +2291,66 @@ export async function initiateCall(peerPubB64: string, peerName: string, isVideo
     return 'started';
   } catch (e) {
     log.warn('call_initiate_failed', { err: e instanceof Error ? e.message : String(e) });
-    void _hangup('unanswered', 'initiate_failed');
+    if (callGeneration === generation && currentCall?.state === 'outgoing') void _hangup('unanswered', 'initiate_failed');
     return 'failed';
+  } finally {
+    signal?.removeEventListener('abort', abort);
   }
 }
 
 /**
  * Accept an incoming call.
  */
-export async function acceptCall(): Promise<boolean> {
+export async function acceptCall(media: CallMediaPreferences = MEDIA_OFF, signal?: AbortSignal): Promise<boolean> {
   const myPub = myPubB64Global;
   if (!myPub || !pendingOffer || !currentCall || currentCall.state !== 'incoming') return false;
-  // v4.32.142 (AUDIT P1 T2): defensive cancel — onOffer already clears the
-  // reset timer when transitioning from 'ended'→'incoming', but if acceptCall
-  // is reached via any other path (stale UI, race) ensure no stale reset
-  // lingers to null `currentCall` mid-handshake.
-  if (endedResetTimer) {
-    clearTimeout(endedResetTimer);
-    endedResetTimer = null;
-  }
-  // Трубку взяли — срок ожидания больше не нужен.
-  if (incomingTimeoutTimer) { clearTimeout(incomingTimeoutTimer); incomingTimeoutTimer = null; }
-
-  const wrtc = loadWebRtc();
-  if (!wrtc) {
-    void declineCall();
-    return false;
-  }
-
-  const sig = await getSignaling();
-  if (!sig) {
-    void declineCall();
-    return false;
-  }
-
   const { fromPubB64, fromName, sdp: offerSdp, isVideo, callId: acceptedCallId } = pendingOffer;
   const generation = callGeneration;
-
-  // v4.32.124 (AUDIT P0 #4): permission gate BEFORE any media device call.
-  // On denial decline cleanly — caller's retry/decline UX still works.
-  const permsOk = await ensureCallPermissions(isVideo);
-  if (!permsOk) {
-    log.warn('call_accept_permissions_denied', { isVideo });
-    void declineCall();
-    return false;
-  }
-
+  const selectedMedia = { ...media, audio: media.audio, video: isVideo && media.video };
+  if (signal?.aborted) return false;
+  if (acceptingCallId === acceptedCallId) return false;
+  acceptingCallId = acceptedCallId;
+  const abort = (): void => {
+    if (callGeneration === generation && activeCallId === acceptedCallId) void _hangup('unanswered', 'call_accept_cancelled');
+  };
+  signal?.addEventListener('abort', abort, {once: true});
   try {
-    localStream = await wrtc.mediaDevices.getUserMedia({ audio: true, video: isVideo }) as CallMediaStream;
-    emitMedia();
+    // v4.32.142 (AUDIT P1 T2): defensive cancel — onOffer already clears the
+    // reset timer when transitioning from 'ended'→'incoming', but if acceptCall
+    // is reached via any other path (stale UI, race) ensure no stale reset
+    // lingers to null `currentCall` mid-handshake.
+    if (endedResetTimer) {
+      clearTimeout(endedResetTimer);
+      endedResetTimer = null;
+    }
+    // Трубку взяли — срок ожидания больше не нужен.
+    if (incomingTimeoutTimer) { clearTimeout(incomingTimeoutTimer); incomingTimeoutTimer = null; }
+
+    const wrtc = loadWebRtc();
+    if (!wrtc) {
+      void declineCall();
+      return false;
+    }
+
+    const sig = await getSignaling();
+    if (callGeneration !== generation || currentCall?.state !== 'incoming' || pendingOffer?.callId !== acceptedCallId) return false;
+    if (!sig) {
+      void declineCall();
+      return false;
+    }
+
+    // v4.32.124 (AUDIT P0 #4): permission gate BEFORE any media device call.
+    // On denial decline cleanly — caller's retry/decline UX still works.
+    const permsOk = await ensureCallPermissions(selectedMedia);
+    if (signal?.aborted || callGeneration !== generation || currentCall?.state !== 'incoming') return false;
+    if (!permsOk) {
+      log.warn('call_accept_permissions_denied', { isVideo });
+      if (callGeneration === generation && currentCall?.state === 'incoming') void declineCall();
+      return false;
+    }
+
+    const freshStream = selectedMedia.audio || selectedMedia.video
+      ? await wrtc.mediaDevices.getUserMedia(mediaConstraints(selectedMedia)) as CallMediaStream : null;
     // v4.32.128 (AUDIT): re-check call state after async getUserMedia —
     // permission dialog can take seconds, during which a second incoming
     // OFFER (different peer) or a remote hangup can overwrite `pendingOffer`
@@ -2106,11 +2370,12 @@ export async function acceptCall(): Promise<boolean> {
         hadPending: !!pendingOffer,
         curState: currentCall?.state,
       });
-      stopStream(localStream);
-      localStream = null;
-      emitMedia();
+      stopStream(freshStream);
+      releaseStream(freshStream);
       return false;
     }
+    localStream = freshStream;
+    emitMedia();
     const createdPc = await _createPc(myPub, fromPubB64);
     if (
       callGeneration !== generation ||
@@ -2125,14 +2390,12 @@ export async function acceptCall(): Promise<boolean> {
     pc = createdPc;
     if (!pc) throw new Error('no_pc');
 
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
-    localStream?.getTracks?.().forEach((track) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access
-      (pc as any).addTrack(track, localStream);
-    });
-
     await pc.setRemoteDescription(new wrtc.RTCSessionDescription({ type: 'offer', sdp: offerSdp }));
     if (callGeneration !== generation || pc !== createdPc || currentCall?.state !== 'incoming') return false;
+    const senders = await configureMediaSenders(pc, isVideo);
+    if (callGeneration !== generation || pc !== createdPc || currentCall?.state !== 'incoming') return false;
+    Object.assign(mediaSenders, senders);
+    void refreshCallCameraAvailability();
     await flushPendingIce(pc);
     if (callGeneration !== generation || pc !== createdPc || currentCall?.state !== 'incoming') return false;
     const answer = await pc.createAnswer();
@@ -2166,6 +2429,9 @@ export async function acceptCall(): Promise<boolean> {
     log.warn('call_accept_failed', { err: e instanceof Error ? e.message : String(e) });
     if (callGeneration === generation && currentCall?.state === 'incoming') void declineCall();
     return false;
+  } finally {
+    if (acceptingCallId === acceptedCallId) acceptingCallId = null;
+    signal?.removeEventListener('abort', abort);
   }
 }
 
@@ -2227,17 +2493,50 @@ export function toggleVideo(): boolean {
   return toggleCamera();
 }
 
-/** Switch the active camera when the native WebRTC track supports it. */
-export function switchCamera(): boolean {
-  const videoTracks = localStream?.getVideoTracks?.() ?? [];
-  const videoTrack = videoTracks.find((track) => track.facing === 'front') ?? videoTracks[0];
-  if (!videoTrack?._switchCamera) return false;
-  try {
-    videoTrack._switchCamera();
-    return true;
-  } catch {
-    return false;
-  }
+/** Switch only when enumeration proves an alternate camera exists. */
+export async function switchCamera(): Promise<boolean> {
+  const generation = callGeneration;
+  const connection = pc;
+  const request = ++mediaRequests.video;
+  const current = (): boolean => callGeneration === generation && pc === connection && !!connection &&
+    mediaRequests.video === request && mediaEnabled(localStream, 'video');
+  const operation = mediaOperations.video.catch(() => undefined).then(async () => {
+    if (!current() || !await refreshCallCameraAvailability() || !current()) return false;
+    const track = tracksOf(localStream, 'video')[0];
+    const settings = track?.getSettings?.();
+    const index = cameraDevices.findIndex((device) => device.deviceId === settings?.deviceId);
+    const target = cameraDevices[(index + 1) % cameraDevices.length];
+    if (!track || !target) return false;
+    let acquired: CallMediaStream | null = null;
+    try {
+      if (Platform.OS !== 'web' && track.applyConstraints) {
+        await track.applyConstraints({deviceId: target.deviceId});
+        if (!current()) return false;
+        emitMedia();
+        return true;
+      }
+      const sender = mediaSenders.video;
+      const wrtc = loadWebRtc();
+      if (!sender || !wrtc) return false;
+      acquired = await wrtc.mediaDevices.getUserMedia({ audio: false, video: {deviceId: {exact: target.deviceId}} }) as CallMediaStream;
+      const replacement = tracksOf(acquired, 'video')[0];
+      if (!replacement || !current()) { stopStream(acquired); releaseStream(acquired); return false; }
+      replacement.enabled = false;
+      await sender.replaceTrack(replacement);
+      if (!current() || sender.track !== replacement) { stopStream(acquired); releaseStream(acquired); return false; }
+      replacement.enabled = true;
+      installLocalTrack('video', replacement, acquired);
+      await refreshCallCameraAvailability();
+      return current();
+    } catch (e) {
+      stopStream(acquired);
+      releaseStream(acquired);
+      log.warn('call_camera_switch_failed', {err: e instanceof Error ? e.message : String(e)});
+      return false;
+    }
+  });
+  mediaOperations.video = operation;
+  return operation;
 }
 
 log.info('call_service_loaded');

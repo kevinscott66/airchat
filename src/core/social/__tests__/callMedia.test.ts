@@ -8,7 +8,17 @@ import {
   subscribeCallMedia,
   switchCamera,
   toggleCamera,
+  acceptCall,
+  acquireCallPreviewMedia,
+  listCallVideoInputs,
+  setCallAudioEnabled,
+  setCallVideoEnabled,
+  refreshCallCameraAvailability,
+  type CallMediaTrack,
+  type CallMediaStream,
 } from '../callService';
+import { makePeer, sealOffer, envelopeBody } from './callTestPeers';
+import { Platform, PermissionsAndroid } from 'react-native';
 
 const mockOfferHandler: { current: ((msg: { fromPeerId: string; sdp: string }) => void) | null } = { current: null };
 const mockHangupHandler: { current: ((msg: { fromPeerId?: string }) => void) | null } = { current: null };
@@ -20,22 +30,52 @@ const mockSendAnswer = jest.fn();
 const mockSendOffer = jest.fn();
 const mockRegister = jest.fn();
 
-const mockAudioTrack = { enabled: true, stop: jest.fn() };
-const mockFrontVideoTrack = { enabled: true, facing: 'front', _switchCamera: jest.fn(), stop: jest.fn() };
+const mockAudioTrack = { kind: 'audio', enabled: true, stop: jest.fn() };
+const mockFrontVideoTrack = { kind: 'video', enabled: true, facing: 'front', _switchCamera: jest.fn(), stop: jest.fn(),
+  getSettings: jest.fn(() => ({deviceId: 'front'})), applyConstraints: jest.fn(async (_constraints: unknown) => undefined) };
 const mockRearVideoTrack = { enabled: true, facing: 'environment', _switchCamera: jest.fn(), stop: jest.fn() };
 const mockLocalStream = {
   getTracks: () => [mockAudioTrack, mockFrontVideoTrack, mockRearVideoTrack],
   getAudioTracks: () => [mockAudioTrack],
   getVideoTracks: () => [mockFrontVideoTrack, mockRearVideoTrack],
 };
-const mockGetUserMedia = jest.fn(async () => mockLocalStream);
+const mockGetUserMedia = jest.fn<Promise<CallMediaStream>, [MediaStreamConstraints]>(async () => mockLocalStream);
+const mockEnumerateDevices = jest.fn(async () => [
+  {kind: 'videoinput', deviceId: 'front', label: 'Front'}, {kind: 'videoinput', deviceId: 'rear', label: 'Rear'},
+]);
+const mockWebStreamRegistry = new Map<string, CallMediaStream>();
+const mockRemoveStream = jest.fn((url: string) => {mockWebStreamRegistry.delete(url);});
+let mockStreamSequence = 0;
+
+class MockMediaStream {
+  tracks: CallMediaTrack[];
+  url = `airchat-stream:test-${++mockStreamSequence}`;
+  constructor(tracks: CallMediaTrack[] = []) { this.tracks = [...tracks]; }
+  getTracks = (): CallMediaTrack[] => [...this.tracks];
+  getAudioTracks = (): CallMediaTrack[] => this.tracks.filter((track) => track.kind === 'audio');
+  getVideoTracks = (): CallMediaTrack[] => this.tracks.filter((track) => track.kind === 'video');
+  addTrack = (track: CallMediaTrack): void => { this.tracks.push(track); };
+  removeTrack = (track: CallMediaTrack): void => { this.tracks = this.tracks.filter((old) => old !== track); };
+  release = jest.fn();
+  toURL = (): string => {mockWebStreamRegistry.set(this.url, this); return this.url;};
+}
+type MockSender = {track: CallMediaTrack | null; replaceTrack: jest.Mock<Promise<void>, [CallMediaTrack | null]>};
+type MockTransceiver = {direction: string; receiver: {track: {kind: string}}; sender: MockSender};
 
 class MockPeerConnection {
-  ontrack: ((event: { streams?: unknown[] }) => void) | null = null;
+  ontrack: ((event: { streams?: unknown[]; track?: CallMediaTrack }) => void) | null = null;
   onicecandidate: ((event: { candidate: null }) => void) | null = null;
   remoteDescription: unknown = null;
   addTrack = jest.fn();
   close = jest.fn();
+  transceivers: MockTransceiver[] = [];
+  getTransceivers = (): MockTransceiver[] => this.transceivers;
+  addTransceiver = jest.fn((source: string | CallMediaTrack, init: {direction: string}) => {
+    const sender: MockSender = {track: typeof source === 'string' ? null : source, replaceTrack: jest.fn(async (track) => { sender.track = track; })};
+    const transceiver = {sender, receiver: {track: {kind: typeof source === 'string' ? source : source.kind ?? 'audio'}}, direction: init.direction};
+    this.transceivers.push(transceiver);
+    return transceiver;
+  });
 
   constructor(_config: unknown) {
     mockPeerConnections.push(this);
@@ -63,6 +103,8 @@ class MockPeerConnection {
 }
 
 jest.mock('react-native-webrtc', () => ({
+  MediaStream: MockMediaStream,
+  removeStream: mockRemoveStream,
   RTCPeerConnection: MockPeerConnection,
   RTCSessionDescription: class {
     constructor(value: unknown) { void value; }
@@ -72,6 +114,7 @@ jest.mock('react-native-webrtc', () => ({
   },
   mediaDevices: {
     getUserMedia: mockGetUserMedia,
+    enumerateDevices: mockEnumerateDevices,
   },
 }));
 
@@ -111,7 +154,7 @@ jest.mock('../../logger', () => ({
   log: { info: jest.fn(), warn: jest.fn(), debug: jest.fn(), error: jest.fn() },
 }));
 
-const TEST_PAIR = { publicKey: new Uint8Array(32), secretKey: new Uint8Array(32) };
+const TEST_PAIR = makePeer().pair;
 // v4.32.586: своё имя служба выводит из пары сама — здесь оно должно совпасть.
 const ME = Buffer.from(TEST_PAIR.publicKey).toString('base64');
 const PEER = 'A'.repeat(43);
@@ -121,7 +164,7 @@ function settle(): Promise<void> {
 }
 
 beforeEach(async () => {
-  disposeCallService();
+  await disposeCallService();
   mockOfferHandler.current = null;
   mockHangupHandler.current = null;
   mockAnswerHandler.current = null;
@@ -137,14 +180,22 @@ beforeEach(async () => {
   mockFrontVideoTrack._switchCamera.mockClear();
   mockRearVideoTrack._switchCamera.mockClear();
   mockGetUserMedia.mockClear();
+  mockGetUserMedia.mockImplementation(async () => mockLocalStream);
+  mockEnumerateDevices.mockImplementation(async () => [
+    {kind: 'videoinput', deviceId: 'front', label: 'Front'}, {kind: 'videoinput', deviceId: 'rear', label: 'Rear'},
+  ]);
+  mockFrontVideoTrack.applyConstraints.mockClear();
+  mockRemoveStream.mockClear();
+  mockWebStreamRegistry.clear();
   mockAudioTrack.stop.mockClear();
   mockFrontVideoTrack.stop.mockClear();
   mockRearVideoTrack.stop.mockClear();
   await initCallService(TEST_PAIR);
 });
 
-afterEach(() => {
-  disposeCallService();
+afterEach(async () => {
+  await disposeCallService();
+  jest.restoreAllMocks();
 });
 
 describe('call identity form', () => {
@@ -176,28 +227,351 @@ describe('call identity form', () => {
 });
 
 describe('call media layer', () => {
+  it('joins a video call with both devices off, reserves sendrecv media, then enables without a new offer', async () => {
+    expect(getCallMedia()).toMatchObject({localAudioEnabled: false, localVideoEnabled: false, canSwitchCamera: false});
+    await expect(initiateCall(PEER, 'peer', true)).resolves.toBe('started');
+    expect(mockGetUserMedia).not.toHaveBeenCalled();
+    const connection = mockPeerConnections[0];
+    expect(connection.transceivers.map((item) => [item.receiver.track.kind, item.direction, item.sender.track]))
+      .toEqual([['audio', 'sendrecv', null], ['video', 'sendrecv', null]]);
+    const camera = {id: 'camera', kind: 'video', enabled: true, stop: jest.fn()};
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([camera]));
+    await expect(setCallVideoEnabled(true)).resolves.toBe(true);
+    expect(mockGetUserMedia).toHaveBeenLastCalledWith({audio: false, video: true});
+    expect(connection.transceivers[1].sender.track).toBe(camera);
+    expect(getCallMedia()).toMatchObject({localAudioEnabled: false, localVideoEnabled: true});
+    const microphone = {id: 'microphone', kind: 'audio', enabled: true, stop: jest.fn()};
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([microphone]));
+    await expect(setCallAudioEnabled(true)).resolves.toBe(true);
+    expect(mockGetUserMedia).toHaveBeenLastCalledWith({audio: true, video: false});
+    expect(getCallMedia().localStream?.getTracks?.()).toEqual([camera, microphone]);
+    await expect(setCallVideoEnabled(false)).resolves.toBe(false);
+    expect(camera.stop).toHaveBeenCalled();
+    expect(connection.transceivers[1].sender.track).toBeNull();
+    expect(getCallMedia()).toMatchObject({localAudioEnabled: true, localVideoEnabled: false, canSwitchCamera: false});
+    expect(mockSendOffer).toHaveBeenCalledTimes(1);
+    expect(connection.addTransceiver).toHaveBeenCalledTimes(2);
+    mockGetUserMedia.mockRejectedValueOnce(new Error('permission denied'));
+    await expect(setCallVideoEnabled(true)).resolves.toBe(false);
+    expect(getCallMedia().localVideoEnabled).toBe(false);
+  });
+
+  it('accepts a signed incoming video call with no capture and can enable its reserved camera', async () => {
+    const caller = makePeer();
+    mockOfferHandler.current?.({fromPeerId: caller.pub, sdp: await sealOffer(caller, ME, {isVideo: true})});
+    await settle();
+    expect(getCurrentCall()?.state).toBe('incoming');
+    await expect(acceptCall()).resolves.toBe(true);
+    expect(mockGetUserMedia).not.toHaveBeenCalled();
+    expect(mockPeerConnections[0].transceivers).toHaveLength(2);
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([mockFrontVideoTrack]));
+    await expect(setCallVideoEnabled(true)).resolves.toBe(true);
+    expect(mockPeerConnections[0].transceivers[1].sender.track).toBe(mockFrontVideoTrack);
+    expect(mockSendAnswer).toHaveBeenCalledTimes(1);
+    expect(mockSendOffer).not.toHaveBeenCalled();
+  });
+
+  it('aggregates streamless and split audio/video events, rebinding the native stream without stopping receivers', async () => {
+    await initiateCall(PEER, 'peer', true);
+    const audio = {id: 'remote-audio', kind: 'audio', enabled: true, stop: jest.fn()};
+    const video = {id: 'remote-video', kind: 'video', enabled: true, stop: jest.fn()};
+    mockPeerConnections[0].ontrack?.({track: audio, streams: []});
+    const first = getCallMedia().remoteStream as MockMediaStream;
+    expect(first.getAudioTracks()).toEqual([audio]);
+    const sameRemoteStream = new MockMediaStream([video]);
+    mockPeerConnections[0].ontrack?.({track: video, streams: [sameRemoteStream]});
+    const second = getCallMedia().remoteStream as MockMediaStream;
+    expect(second).not.toBe(first);
+    expect(second.getTracks()).toEqual([audio, video]);
+    expect(first.release).toHaveBeenCalledWith(false);
+    expect(audio.stop).not.toHaveBeenCalled();
+    expect(video.stop).not.toHaveBeenCalled();
+    mockPeerConnections[0].ontrack?.({track: video, streams: [sameRemoteStream]});
+    expect(getCallMedia().remoteStream?.getTracks?.()).toHaveLength(2);
+    await hangupCall();
+    expect(audio.stop).toHaveBeenCalledTimes(1);
+    expect(video.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes the video that is added later to the same remote stream', async () => {
+    await initiateCall(PEER, 'peer', true);
+    const audio = {id: 'remote-audio', kind: 'audio', enabled: true, stop: jest.fn()};
+    const video = {id: 'remote-video', kind: 'video', enabled: true, stop: jest.fn()};
+    const stream = new MockMediaStream([audio]);
+    mockPeerConnections[0].ontrack?.({track: audio, streams: [stream]});
+    const first = getCallMedia().remoteStream;
+    stream.addTrack(video);
+    mockPeerConnections[0].ontrack?.({track: video, streams: [stream]});
+    expect(getCallMedia().remoteStream).not.toBe(first);
+    expect(getCallMedia().remoteStream?.getVideoTracks?.()).toEqual([video]);
+  });
+
+  it('stops a late camera acquisition when the user turns it off before permission resolves', async () => {
+    await initiateCall(PEER, 'peer', true);
+    let release!: (stream: CallMediaStream) => void;
+    mockGetUserMedia.mockImplementationOnce(() => new Promise((resolve) => {release = resolve;}));
+    const enabling = setCallVideoEnabled(true);
+    await settle();
+    const disabling = setCallVideoEnabled(false);
+    const track = {kind: 'video', enabled: true, stop: jest.fn()};
+    const acquired = new MockMediaStream([track]);
+    release(acquired);
+    await expect(enabling).resolves.toBe(false);
+    await expect(disabling).resolves.toBe(false);
+    expect(track.stop).toHaveBeenCalled();
+    expect(getCallMedia()).toMatchObject({localStream: null, localVideoEnabled: false});
+    expect(mockPeerConnections[0].transceivers[1].sender.track).toBeNull();
+  });
+
+  it('does not attach late media or end a newer call after hangup', async () => {
+    await initiateCall(PEER, 'peer', true);
+    let release!: (stream: CallMediaStream) => void;
+    mockGetUserMedia.mockImplementationOnce(() => new Promise((resolve) => {release = resolve;}));
+    const enabling = setCallVideoEnabled(true);
+    await settle();
+    await hangupCall();
+    await initiateCall(PEER, 'new call', true);
+    const newerConnection = mockPeerConnections[1];
+    const track = {kind: 'video', enabled: true, stop: jest.fn(), release: jest.fn()};
+    release(new MockMediaStream([track]));
+    await expect(enabling).resolves.toBe(false);
+    expect(track.stop).toHaveBeenCalled();
+    expect(track.release).toHaveBeenCalled();
+    expect(newerConnection.transceivers[1].sender.replaceTrack).not.toHaveBeenCalled();
+    expect(getCallMedia().localStream).toBeNull();
+    expect(getCurrentCall()).toMatchObject({state: 'outgoing', peerName: 'new call'});
+  });
+
+  it('does not overwrite a newer call stream with a late cancelled incoming capture', async () => {
+    const caller = makePeer();
+    mockOfferHandler.current?.({fromPeerId: caller.pub, sdp: await sealOffer(caller, ME, {isVideo: true})});
+    await settle();
+    let release!: (stream: CallMediaStream) => void;
+    mockGetUserMedia.mockImplementationOnce(() => new Promise((resolve) => {release = resolve;}));
+    const controller = new AbortController();
+    const accepting = acceptCall({audio: false, video: true}, controller.signal);
+    await settle();
+    controller.abort();
+    await initiateCall(PEER, 'new call', true, {audio: true, video: true});
+    const newerStream = getCallMedia().localStream;
+    const track = {kind: 'video', enabled: true, stop: jest.fn()};
+    release(new MockMediaStream([track]));
+    await expect(accepting).resolves.toBe(false);
+    expect(track.stop).toHaveBeenCalled();
+    expect(getCallMedia().localStream).toBe(newerStream);
+    expect(getCurrentCall()).toMatchObject({state: 'outgoing', peerName: 'new call'});
+    expect(mockSendAnswer.mock.calls.map(([, body]) => envelopeBody(body))).toEqual([
+      expect.objectContaining({kind: 'answer', control: 'declined'}),
+    ]);
+  });
+
+  it('coalesces repeated acceptance while capture is pending', async () => {
+    const caller = makePeer();
+    mockOfferHandler.current?.({fromPeerId: caller.pub, sdp: await sealOffer(caller, ME, {isVideo: true})});
+    await settle();
+    let release!: (stream: CallMediaStream) => void;
+    mockGetUserMedia.mockImplementationOnce(() => new Promise((resolve) => {release = resolve;}));
+    const accepting = acceptCall({audio: false, video: true});
+    await settle();
+    await expect(acceptCall({audio: false, video: true})).resolves.toBe(false);
+    release(new MockMediaStream([mockFrontVideoTrack]));
+    await expect(accepting).resolves.toBe(true);
+    expect(mockGetUserMedia).toHaveBeenCalledTimes(1);
+    expect(mockPeerConnections).toHaveLength(1);
+    expect(mockSendAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish a camera when native replaceTrack silently fails', async () => {
+    await initiateCall(PEER, 'peer', true);
+    const sender = mockPeerConnections[0].transceivers[1].sender;
+    sender.replaceTrack.mockImplementationOnce(async () => undefined);
+    const track = {kind: 'video', enabled: true, stop: jest.fn()};
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([track]));
+    await expect(setCallVideoEnabled(true)).resolves.toBe(false);
+    expect(track.stop).toHaveBeenCalled();
+    expect(getCallMedia().localVideoEnabled).toBe(false);
+  });
+
+  it('keeps acquired camera disabled while replaceTrack is pending and honors OFF before acknowledgement', async () => {
+    await initiateCall(PEER, 'peer', true);
+    const sender = mockPeerConnections[0].transceivers[1].sender;
+    let acknowledge!: () => void;
+    sender.replaceTrack.mockImplementationOnce((track) => new Promise<void>((resolve) => {
+      sender.track = track;
+      acknowledge = resolve;
+    }));
+    const track = {kind: 'video', enabled: true, stop: jest.fn(), release: jest.fn()};
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([track]));
+    const enabling = setCallVideoEnabled(true);
+    await settle();
+    expect(sender.track).toBe(track);
+    expect(track.enabled).toBe(false);
+    const disabling = setCallVideoEnabled(false);
+    expect(track.enabled).toBe(false);
+    acknowledge();
+    await expect(enabling).resolves.toBe(false);
+    await expect(disabling).resolves.toBe(false);
+    expect(track.enabled).toBe(false);
+    expect(track.stop).toHaveBeenCalled();
+    expect(track.release).toHaveBeenCalled();
+    expect(sender.track).toBeNull();
+    expect(getCallMedia().localVideoEnabled).toBe(false);
+  });
+
+  it('removes owned browser registry entries on aggregation, device detach and teardown', async () => {
+    await initiateCall(PEER, 'peer', true);
+    const audio = {kind: 'audio', enabled: true, stop: jest.fn()};
+    const video = {kind: 'video', enabled: true, stop: jest.fn()};
+    mockPeerConnections[0].ontrack?.({track: audio, streams: []});
+    const firstUrl = getCallMedia().remoteStream?.toURL?.();
+    expect(mockWebStreamRegistry.has(firstUrl!)).toBe(true);
+    mockPeerConnections[0].ontrack?.({track: video, streams: []});
+    expect(mockRemoveStream).toHaveBeenCalledWith(firstUrl);
+    expect(mockWebStreamRegistry.has(firstUrl!)).toBe(false);
+    const remoteUrl = getCallMedia().remoteStream?.toURL?.();
+
+    const acquired = new MockMediaStream([{kind: 'audio', enabled: true, stop: jest.fn()}]);
+    const captureUrl = acquired.toURL();
+    mockGetUserMedia.mockResolvedValueOnce(acquired);
+    await setCallAudioEnabled(true);
+    expect(mockWebStreamRegistry.has(captureUrl)).toBe(false);
+    const localUrl = getCallMedia().localStream?.toURL?.();
+    expect(mockWebStreamRegistry.has(localUrl!)).toBe(true);
+    await setCallAudioEnabled(false);
+    expect(mockRemoveStream).toHaveBeenCalledWith(localUrl);
+    expect(mockWebStreamRegistry.has(localUrl!)).toBe(false);
+    await hangupCall();
+    expect(mockRemoveStream).toHaveBeenCalledWith(remoteUrl);
+    expect(mockWebStreamRegistry.size).toBe(0);
+  });
+
+  it('cancels a pending outgoing acquisition and stops late tracks without sending an offer', async () => {
+    let release!: (stream: CallMediaStream) => void;
+    mockGetUserMedia.mockImplementationOnce(() => new Promise((resolve) => {release = resolve;}));
+    const controller = new AbortController();
+    const start = initiateCall(PEER, 'peer', true, {audio: false, video: true}, controller.signal);
+    await settle();
+    controller.abort();
+    const track = {kind: 'video', enabled: true, stop: jest.fn()};
+    release(new MockMediaStream([track]));
+    await expect(start).resolves.toBe('cancelled');
+    expect(track.stop).toHaveBeenCalled();
+    expect(mockSendOffer).not.toHaveBeenCalled();
+    expect(getCallMedia().localStream).toBeNull();
+    expect(getCurrentCall()?.state).toBe('ended');
+  });
+
+  it('keeps preview ownership separate, requests selected devices only, and carries the camera ID into a call', async () => {
+    await expect(acquireCallPreviewMedia({audio: false, video: false})).resolves.toBeNull();
+    expect(mockGetUserMedia).not.toHaveBeenCalled();
+    const prefs = {audio: false, video: true, videoDeviceId: 'rear'};
+    const preview = await acquireCallPreviewMedia(prefs);
+    expect(preview).toBe(mockLocalStream);
+    expect(mockGetUserMedia).toHaveBeenLastCalledWith({audio: false, video: {deviceId: {exact: 'rear'}}});
+    expect(getCurrentCall()).toBeNull();
+    expect(getCallMedia().localStream).toBeNull();
+    expect(mockPeerConnections).toHaveLength(0);
+    await initiateCall(PEER, 'peer', true, prefs);
+    expect(mockGetUserMedia).toHaveBeenLastCalledWith({audio: false, video: {deviceId: {exact: 'rear'}}});
+  });
+
+  it('hides flip when only one physical camera is enumerated and filters duplicate IDs', async () => {
+    await initiateCall(PEER, 'peer', true, {audio: false, video: true});
+    mockEnumerateDevices.mockResolvedValueOnce([
+      {kind: 'videoinput', deviceId: 'front', label: 'Camera'},
+      {kind: 'videoinput', deviceId: 'front', label: 'Duplicate'},
+      {kind: 'audioinput', deviceId: 'mic', label: 'Microphone'},
+    ]);
+    await expect(listCallVideoInputs()).resolves.toEqual([{deviceId: 'front', label: 'Camera'}]);
+    mockEnumerateDevices.mockResolvedValue([{kind: 'videoinput', deviceId: 'front', label: 'Camera'}]);
+    await expect(refreshCallCameraAvailability()).resolves.toBe(false);
+    await expect(switchCamera()).resolves.toBe(false);
+    expect(mockFrontVideoTrack.applyConstraints).not.toHaveBeenCalled();
+  });
+
+  it('switches browser cameras through the negotiated sender and stops the previous track', async () => {
+    jest.replaceProperty(Platform, 'OS', 'web');
+    const first = {id: 'front-track', kind: 'video', enabled: true, stop: jest.fn(), getSettings: () => ({deviceId: 'front'})};
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([first]));
+    await initiateCall(PEER, 'peer', true, {audio: false, video: true});
+    const rear = {id: 'rear-track', kind: 'video', enabled: true, stop: jest.fn(), getSettings: () => ({deviceId: 'rear'})};
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([rear]));
+    await expect(switchCamera()).resolves.toBe(true);
+    expect(mockGetUserMedia).toHaveBeenLastCalledWith({audio: false, video: {deviceId: {exact: 'rear'}}});
+    expect(mockPeerConnections[0].transceivers[1].sender.track).toBe(rear);
+    expect(first.stop).toHaveBeenCalled();
+    expect(getCallMedia().localStream?.getVideoTracks?.()).toEqual([rear]);
+    expect(mockSendOffer).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a browser camera replacement disabled until acknowledged and cancels it on OFF', async () => {
+    jest.replaceProperty(Platform, 'OS', 'web');
+    const front = {kind: 'video', enabled: true, stop: jest.fn(), getSettings: () => ({deviceId: 'front'})};
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([front]));
+    await initiateCall(PEER, 'peer', true, {audio: false, video: true});
+    const sender = mockPeerConnections[0].transceivers[1].sender;
+    let acknowledge!: () => void;
+    sender.replaceTrack.mockImplementationOnce((track) => new Promise<void>((resolve) => {
+      sender.track = track;
+      acknowledge = resolve;
+    }));
+    const rear = {kind: 'video', enabled: true, stop: jest.fn(), getSettings: () => ({deviceId: 'rear'})};
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([rear]));
+    const switching = switchCamera();
+    await settle();
+    expect(sender.track).toBe(rear);
+    expect(rear.enabled).toBe(false);
+    const disabling = setCallVideoEnabled(false);
+    expect(front.enabled).toBe(false);
+    expect(rear.enabled).toBe(false);
+    acknowledge();
+    await expect(switching).resolves.toBe(false);
+    await expect(disabling).resolves.toBe(false);
+    expect(rear.enabled).toBe(false);
+    expect(rear.stop).toHaveBeenCalled();
+    expect(front.stop).toHaveBeenCalled();
+    expect(getCallMedia().localVideoEnabled).toBe(false);
+  });
+
+  it('requests only selected Android permissions and keeps denied media off', async () => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+    const permissions = jest.spyOn(PermissionsAndroid, 'requestMultiple');
+    permissions.mockResolvedValue({[PermissionsAndroid.PERMISSIONS.CAMERA]: PermissionsAndroid.RESULTS.GRANTED} as Awaited<ReturnType<typeof PermissionsAndroid.requestMultiple>>);
+    await initiateCall(PEER, 'peer', true);
+    expect(permissions).not.toHaveBeenCalled();
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([mockFrontVideoTrack]));
+    await expect(setCallVideoEnabled(true)).resolves.toBe(true);
+    expect(permissions).toHaveBeenCalledWith([PermissionsAndroid.PERMISSIONS.CAMERA]);
+    permissions.mockResolvedValue({[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO]: PermissionsAndroid.RESULTS.DENIED} as Awaited<ReturnType<typeof PermissionsAndroid.requestMultiple>>);
+    mockGetUserMedia.mockClear();
+    await expect(setCallAudioEnabled(true)).resolves.toBe(false);
+    expect(permissions).toHaveBeenLastCalledWith([PermissionsAndroid.PERMISSIONS.RECORD_AUDIO]);
+    expect(mockGetUserMedia).not.toHaveBeenCalled();
+    expect(getCallMedia().localAudioEnabled).toBe(false);
+  });
+
   it('publishes local and remote streams and toggles only the front camera track', async () => {
     const snapshots: ReturnType<typeof getCallMedia>[] = [];
     const unsubscribe = subscribeCallMedia((media) => snapshots.push(media));
 
-    await expect(initiateCall(PEER, 'peer', true)).resolves.toBe('started');
+    await expect(initiateCall(PEER, 'peer', true, {audio: true, video: true})).resolves.toBe('started');
     expect(mockGetUserMedia).toHaveBeenCalledWith({ audio: true, video: true });
     expect(mockRegister).toHaveBeenCalledTimes(1);
     expect(mockRegister).toHaveBeenCalledWith(ME, ME, TEST_PAIR);
     expect(mockSendOffer).toHaveBeenCalledWith(ME, PEER, expect.any(String));
     expect(getCallMedia().localStream).toBe(mockLocalStream);
 
-    const remoteTrack = { stop: jest.fn() };
+    const remoteTrack = { kind: 'video', enabled: true, stop: jest.fn() };
     const remoteStream = { getTracks: () => [remoteTrack] };
     mockPeerConnections[0]?.ontrack?.({ streams: [remoteStream] });
 
-    expect(getCallMedia().remoteStream).toBe(remoteStream);
-    expect(snapshots.some((media) => media.remoteStream === remoteStream)).toBe(true);
+    expect(getCallMedia().remoteStream?.getTracks?.()).toEqual([remoteTrack]);
+    expect(snapshots.some((media) => media.remoteStream?.getTracks?.().includes(remoteTrack))).toBe(true);
     expect(toggleCamera()).toBe(false);
     expect(mockFrontVideoTrack.enabled).toBe(false);
     expect(mockRearVideoTrack.enabled).toBe(true);
-    expect(switchCamera()).toBe(true);
-    expect(mockFrontVideoTrack._switchCamera).toHaveBeenCalledTimes(1);
+    expect(await switchCamera()).toBe(true);
+    expect(mockFrontVideoTrack.applyConstraints).toHaveBeenCalledWith({deviceId: 'rear'});
     expect(mockRearVideoTrack._switchCamera).not.toHaveBeenCalled();
     expect(toggleCamera()).toBe(true);
     expect(mockFrontVideoTrack.enabled).toBe(true);
@@ -216,7 +590,7 @@ describe('call media layer', () => {
   });
 
   it('sends first-class and legacy hangup signals, then stops both streams', async () => {
-    await expect(initiateCall(PEER, 'peer', true)).resolves.toBe('started');
+    await expect(initiateCall(PEER, 'peer', true, {audio: true, video: true})).resolves.toBe('started');
     const remoteTrack = { stop: jest.fn() };
     const remoteStream = { getTracks: () => [remoteTrack] };
     mockPeerConnections[0]?.ontrack?.({ streams: [remoteStream] });
@@ -245,7 +619,7 @@ describe('call media layer', () => {
     await settle();
     expect(getCallMedia()).toMatchObject({ localStream: null, remoteStream: null });
 
-    await expect(initiateCall(PEER, 'peer', true)).resolves.toBe('started');
+    await expect(initiateCall(PEER, 'peer', true, {audio: true, video: true})).resolves.toBe('started');
     const remoteTrack = { stop: jest.fn() };
     mockPeerConnections[mockPeerConnections.length - 1]?.ontrack?.({ streams: [{ getTracks: () => [remoteTrack] }] });
     disposeCallService();
