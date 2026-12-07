@@ -6,7 +6,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { acquireCallPreviewMedia, listCallVideoInputs, type CallMediaPreferences, type CallMediaStream } from '../../core/social/callService';
 import { AppModal } from './AppModal';
 import { AppPressable } from './AppPressable';
-import { CallRtcView, stopPreviewStream, streamUrl } from './callMediaView';
+import { CallRtcView, stopPreviewStream, streamUrl, isLocalPreviewMirrored } from './callMediaView';
 import { callLayout, callTone, font, radius, spacing } from '../theme';
 import { nameInitials } from '../../core/social/contactLabel';
 import { showError } from './userFeedback';
@@ -88,8 +88,7 @@ export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel 
     finally { if (alive.current) setJoining(false); }
   };
   const url = streamUrl(preview);
-  const facing = preview?.getVideoTracks?.()[0]?.getSettings?.().facingMode;
-  const mirror = !facing || facing === 'user' || facing === 'front';
+  const mirror = isLocalPreviewMirrored(preview);
   const disabled = busy || joining;
   return (
     <AppModal visible animationType="fade" presentationStyle="fullScreen" onRequestClose={onCancel}>

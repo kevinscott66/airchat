@@ -1,6 +1,6 @@
 {
   "name": "airchat",
-  "version": "4.32.1101",
+  "version": "4.32.1102",
   "main": "index.ts",
   "scripts": {
     "test:integration": "node --test e2e/integration/two-clients.test.js",

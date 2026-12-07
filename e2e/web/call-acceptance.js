@@ -12,6 +12,7 @@ function instrumentCalls() {
   const evidence = {pcs: [], captures: [], held: null, holdNextCapture: false};
   Object.defineProperty(window, '__airchatCallEvidence', {value: evidence});
   const PeerConnection = window.RTCPeerConnection;
+  Object.defineProperty(evidence, 'createProbe', {value: () => new PeerConnection({iceServers: []})});
   window.RTCPeerConnection = new Proxy(PeerConnection, {
     construct(Target, args) {
       // These peers share this machine. Host candidates suffice; forbid test
@@ -37,12 +38,37 @@ function instrumentCalls() {
 }
 
 const instrumentationSource = `(${instrumentCalls.toString()})()`;
+function candidateClasses(sdp) {
+  const addressClasses = {mdns: 0, loopback: 0, private: 0, public: 0};
+  const protocols = {udp: 0, tcp: 0, other: 0};
+  for (const line of sdp.split(/\r?\n/).filter(line => line.startsWith('a=candidate:'))) {
+    const parts = line.split(' ');
+    const address = parts[4]?.toLowerCase() ?? '';
+    const protocol = parts[2]?.toLowerCase();
+    protocols[protocol === 'udp' || protocol === 'tcp' ? protocol : 'other']++;
+    if (address.endsWith('.local')) addressClasses.mdns++;
+    else if (address === '::1' || /^127\./.test(address)) addressClasses.loopback++;
+    else if (/^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(address) || /^(fc|fd|fe[89ab])/i.test(address)) addressClasses.private++;
+    else addressClasses.public++;
+  }
+  return {addressClasses, protocols};
+}
+const candidatePreflightExpression = `(async()=>{
+  const pc=window.__airchatCallEvidence.createProbe();
+  try{
+    pc.addTransceiver('audio',{direction:'recvonly'});
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise(resolve=>{if(pc.iceGatheringState==='complete')return resolve();const timer=setTimeout(resolve,3000);pc.addEventListener('icegatheringstatechange',()=>{if(pc.iceGatheringState==='complete'){clearTimeout(timer);resolve();}})});
+    return {gathering:pc.iceGatheringState,...(${candidateClasses.toString()})(pc.localDescription?.sdp??'')};
+  }finally{pc.close();}
+})()`;
 const labelExpression = label => `Array.from(document.querySelectorAll('[aria-label]')).filter(e=>e.getAttribute('aria-label')===${JSON.stringify(label)}&&e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})).at(-1)`;
 const hasLabel = label => `!!(${labelExpression(label)})`;
 let clickSequence = 0;
 const offDevices = `window.__airchatCallEvidence.captures.every(r=>!r.stream||r.stream.getTracks().every(t=>t.readyState==='ended'))`;
 const snapshotExpression = `(async()=>{
   const e=window.__airchatCallEvidence;
+  const candidateClasses=${candidateClasses.toString()};
   const stats=[];
   const transports=[];
   const describeSdp=description=>{
@@ -51,7 +77,7 @@ const snapshotExpression = `(async()=>{
     for(const line of lines){if(line.startsWith('m=')){const [kind,port]=line.slice(2).split(' ');media.push({kind,rejected:port==='0',direction:null});}else if(/^a=(sendrecv|sendonly|recvonly|inactive)$/.test(line)&&media.length)media.at(-1).direction=line.slice(2);}
     const candidates={host:0,srflx:0,relay:0,prflx:0,other:0};
     for(const line of lines.filter(l=>l.startsWith('a=candidate:'))){const kind=line.match(/ typ (host|srflx|relay|prflx)(?: |$)/)?.[1]||'other';candidates[kind]++;}
-    return {type:description.type,media,candidates,iceCredentials:lines.some(l=>l.startsWith('a=ice-ufrag:')),fingerprint:lines.some(l=>l.startsWith('a=fingerprint:'))};
+    return {type:description.type,media,candidates,...candidateClasses(description.sdp),iceCredentials:lines.some(l=>l.startsWith('a=ice-ufrag:')),fingerprint:lines.some(l=>l.startsWith('a=fingerprint:'))};
   };
   for(const pc of e.pcs){
     if(pc.signalingState==='closed')continue;
@@ -109,6 +135,17 @@ async function assertRtpIncreasing(alice, bob, kind) {
     if (after.every((state, index) => ['inbound-rtp', 'outbound-rtp'].every(type => packetTotal(state, type, kind) > packetTotal(before[index], type, kind)))) return after;
   }
   throw Error(`Both peers did not show increasing inbound/outbound ${kind} RTP packets`);
+}
+
+async function assertOneWayRtp(sender, receiver, kind) {
+  const before = await Promise.all([sender.evaluate(snapshotExpression), receiver.evaluate(snapshotExpression)]);
+  for (let attempt = 0; attempt < 30; attempt++) {
+    await sleep(250);
+    const after = await Promise.all([sender.evaluate(snapshotExpression), receiver.evaluate(snapshotExpression)]);
+    if (packetTotal(after[0], 'outbound-rtp', kind) > packetTotal(before[0], 'outbound-rtp', kind) &&
+      packetTotal(after[1], 'inbound-rtp', kind) > packetTotal(before[1], 'inbound-rtp', kind)) return;
+  }
+  throw Error(`Receiving ${kind} RTP did not continue with receiver microphone OFF`);
 }
 
 async function assertAudioPlaying(client, video) {
@@ -200,11 +237,22 @@ async function callAcceptance(alice, bob) {
     await record('prejoin defaults OFF, explicit local preview, cancel releases capture, one-camera flip hidden');
 
     await prepareAndJoin(alice, bob, false);
-    for (const client of [alice, bob]) await clickLabel(client, 'Включить микрофон');
+    await clickLabel(alice, 'Включить микрофон');
+    await alice.wait(hasLabel('Выключить микрофон'));
+    await assertOneWayRtp(alice, bob, 'audio');
+    await assertAudioPlaying(bob, false);
+    if (!await bob.evaluate(`window.__airchatCallEvidence.captures.every(r=>!r.audio)`)) throw Error('Receiver captured microphone before explicit enable');
+    await record('receiver plays incoming audio with its microphone never enabled');
+    await clickLabel(bob, 'Включить микрофон');
     for (const client of [alice, bob]) await client.wait(hasLabel('Выключить микрофон'));
     const audio = await assertRtpIncreasing(alice, bob, 'audio');
     for (const client of [alice, bob]) await assertAudioPlaying(client, false);
     await record('voice-only call has two-way increasing audio RTP and active unmuted playback sinks', {peers: audio.map(state => ({inbound: packetTotal(state, 'inbound-rtp', 'audio'), outbound: packetTotal(state, 'outbound-rtp', 'audio')}))});
+    await clickLabel(bob, 'Выключить микрофон');
+    await bob.wait(hasLabel('Включить микрофон'));
+    await assertOneWayRtp(alice, bob, 'audio');
+    await assertAudioPlaying(bob, false);
+    await record('receiver microphone OFF preserves increasing inbound audio and playback');
     await hangup(alice, bob);
     await record('voice hangup releases all owned capture tracks at both peers');
 
@@ -255,3 +303,4 @@ async function callAcceptance(alice, bob) {
 
 module.exports = callAcceptance;
 module.exports.instrumentationSource = instrumentationSource;
+module.exports.candidatePreflightExpression = candidatePreflightExpression;

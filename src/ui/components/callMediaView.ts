@@ -45,3 +45,12 @@ export function stopPreviewStream(stream: CallMediaStream | null): void {
 export async function resumeCallPlayback(url: string): Promise<boolean> {
   return await moduleForView()?.resumePlayback?.(url) ?? false;
 }
+
+/** Camera orientation comes from the actual track, including a selected rear camera. */
+export function isLocalPreviewMirrored(stream: CallMediaStream | null): boolean {
+  try {
+    const track = stream?.getVideoTracks?.()[0];
+    const facing = track?.getSettings?.().facingMode ?? track?.facing;
+    return facing === 'user' || facing === 'front';
+  } catch { return false; }
+}

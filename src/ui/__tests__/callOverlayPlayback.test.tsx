@@ -25,6 +25,7 @@ jest.mock('../components/AppPressable', () => ({ AppPressable: (props: Record<st
 jest.mock('../components/CallPrejoin', () => ({ CallPrejoin: () => null }));
 jest.mock('../components/userFeedback', () => ({ showError: (message: string) => mockError(message) }));
 jest.mock('../components/callMediaView', () => ({
+  isLocalPreviewMirrored: () => false,
   CallRtcView: (props: Record<string, unknown>) => require('react').createElement('RTCVideo', props),
   streamUrl: (stream: { toURL?: () => string } | null) => stream?.toURL?.() ?? null,
   resumeCallPlayback: (url: string) => mockResume(url),
@@ -79,5 +80,18 @@ it('shows video only after frames arrive and offers flip only with a real altern
     await act(() => { mockMediaObserver?.({ ...mockMedia, localVideoEnabled: true, canSwitchCamera: true }); });
     await press(getByRole(tree.root, 'button', { name: 'Сменить камеру' }));
     expect(mockFlip).toHaveBeenCalledTimes(1);
+  } finally { await unmount(tree); }
+});
+
+it('does not report a canceled media request as failure after explicit hangup', async () => {
+  mockCall!.isVideo = true;
+  let finish!: (enabled: boolean) => void;
+  mockVideo.mockImplementation(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+  const tree = await render(<CallOverlay locked={false} />);
+  try {
+    await press(getByRole(tree.root, 'button', { name: 'Включить камеру' }));
+    await press(getByRole(tree.root, 'button', { name: 'Отклонить' }));
+    await act(() => { finish(false); }); await flush();
+    expect(mockError).not.toHaveBeenCalled();
   } finally { await unmount(tree); }
 });

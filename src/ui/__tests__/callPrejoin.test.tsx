@@ -8,6 +8,7 @@ const mockStop = jest.fn();
 const mockError = jest.fn();
 jest.mock('../../core/social/callService', () => ({ acquireCallPreviewMedia: (...args: unknown[]) => mockAcquire(...args), listCallVideoInputs: () => mockList() }));
 jest.mock('../components/callMediaView', () => ({
+  isLocalPreviewMirrored: () => false,
   CallRtcView: (props: Record<string, unknown>) => require('react').createElement('Preview', props),
   stopPreviewStream: (stream: unknown) => { if (stream) mockStop(stream); },
   streamUrl: (stream: { toURL?: () => string } | null) => stream?.toURL?.() ?? null,

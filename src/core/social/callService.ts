@@ -726,6 +726,7 @@ const mediaRequests: Record<MediaKind, number> = { audio: 0, video: 0 };
 const mediaOperations: Record<MediaKind, Promise<unknown>> = { audio: Promise.resolve(), video: Promise.resolve() };
 let cameraDevices: Array<{kind: string; deviceId: string}> = [];
 let canSwitchCamera = false;
+let selectedVideoDeviceId: string | undefined;
 let signaling: WebRTCSignaling | null = null;
 let signalingRegistered = false;
 let serviceEpoch = 0;
@@ -944,6 +945,7 @@ function cleanupCallResources(): void {
   delete mediaSenders.video;
   canSwitchCamera = false;
   cameraDevices = [];
+  selectedVideoDeviceId = undefined;
   localStream = null;
   remoteStream = null;
   pc = null;
@@ -983,6 +985,13 @@ function releaseStream(stream: CallMediaStream | null): void {
 
 function tracksOf(stream: CallMediaStream | null, kind: MediaKind): CallMediaTrack[] {
   return (kind === 'audio' ? stream?.getAudioTracks?.() : stream?.getVideoTracks?.()) ?? [];
+}
+
+/** Device choice belongs to the call, including while its camera track is stopped. */
+function rememberSelectedCamera(track: CallMediaTrack | undefined, fallback?: string): void {
+  let actualDeviceId: string | undefined;
+  try { actualDeviceId = track?.getSettings?.().deviceId; } catch { /* retain the acknowledged requested device */ }
+  selectedVideoDeviceId = actualDeviceId || fallback || selectedVideoDeviceId;
 }
 
 /** No call state or signaling is touched. The preview owner must stop the result. */
@@ -1073,6 +1082,7 @@ function installLocalTrack(kind: MediaKind, track: CallMediaTrack, acquired: Cal
   replaced.forEach(stopTrack);
   if (previous !== localStream) releaseStream(previous);
   if (acquired !== localStream) releaseStream(acquired);
+  if (kind === 'video') rememberSelectedCamera(track);
   emitMedia();
 }
 
@@ -1113,7 +1123,9 @@ async function setCallMediaEnabled(kind: MediaKind, enabled: boolean): Promise<b
       if (!await ensureCallPermissions({audio: kind === 'audio', video: kind === 'video'}) || !current()) return false;
       const wrtc = loadWebRtc();
       if (!wrtc) return false;
-      acquired = await wrtc.mediaDevices.getUserMedia({ audio: kind === 'audio', video: kind === 'video' }) as CallMediaStream;
+      acquired = await wrtc.mediaDevices.getUserMedia(mediaConstraints({
+        audio: kind === 'audio', video: kind === 'video', videoDeviceId: selectedVideoDeviceId,
+      })) as CallMediaStream;
       const track = tracksOf(acquired, kind)[0];
       if (!track || !current()) { stopStream(acquired); releaseStream(acquired); return false; }
       track.enabled = false;
@@ -2219,6 +2231,7 @@ export async function initiateCall(peerPubB64: string, peerName: string, isVideo
     direction: 'outgoing',
     startedAt: Date.now(),
   };
+  selectedVideoDeviceId = selectedMedia.videoDeviceId;
   clearRemoteStream();
   emit();
   const abort = (): void => {
@@ -2242,6 +2255,7 @@ export async function initiateCall(peerPubB64: string, peerName: string, isVideo
       return 'cancelled';
     }
     localStream = freshStream as CallMediaStream;
+    rememberSelectedCamera(tracksOf(localStream, 'video')[0]);
     emitMedia();
     const createdPc = await _createPc(myPub, peerPubB64);
     if (callGeneration !== generation || !currentCall || currentCall.state !== 'outgoing') {
@@ -2349,6 +2363,7 @@ export async function acceptCall(media: CallMediaPreferences = MEDIA_OFF, signal
       return false;
     }
 
+    selectedVideoDeviceId = selectedMedia.videoDeviceId;
     const freshStream = selectedMedia.audio || selectedMedia.video
       ? await wrtc.mediaDevices.getUserMedia(mediaConstraints(selectedMedia)) as CallMediaStream : null;
     // v4.32.128 (AUDIT): re-check call state after async getUserMedia —
@@ -2375,6 +2390,7 @@ export async function acceptCall(media: CallMediaPreferences = MEDIA_OFF, signal
       return false;
     }
     localStream = freshStream;
+    rememberSelectedCamera(tracksOf(localStream, 'video')[0]);
     emitMedia();
     const createdPc = await _createPc(myPub, fromPubB64);
     if (
@@ -2512,6 +2528,7 @@ export async function switchCamera(): Promise<boolean> {
       if (Platform.OS !== 'web' && track.applyConstraints) {
         await track.applyConstraints({deviceId: target.deviceId});
         if (!current()) return false;
+        rememberSelectedCamera(track, target.deviceId);
         emitMedia();
         return true;
       }
@@ -2525,6 +2542,7 @@ export async function switchCamera(): Promise<boolean> {
       await sender.replaceTrack(replacement);
       if (!current() || sender.track !== replacement) { stopStream(acquired); releaseStream(acquired); return false; }
       replacement.enabled = true;
+      rememberSelectedCamera(replacement, target.deviceId);
       installLocalTrack('video', replacement, acquired);
       await refreshCallCameraAvailability();
       return current();

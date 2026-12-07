@@ -170,7 +170,7 @@ async function main() {
     staticServer = await serve(dist);
     const base = `http://127.0.0.1:${staticServer.address().port}/`;
     async function client(name) {
-      const chrome = await launchChrome(findChrome(), ['--ignore-certificate-errors', '--disable-background-networking', '--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=127.0.0.1;localhost', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']);
+      const chrome = await launchChrome(findChrome(), ['--ignore-certificate-errors', '--disable-background-networking', '--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=127.0.0.1;localhost', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', ...(callsOnly ? ['--disable-features=WebRtcHideLocalIpsWithMdns'] : [])]);
       const browser = {chrome, cdp: null};
       browsers.push(browser);
       recordResources();
@@ -245,6 +245,12 @@ async function main() {
         throw Error(`UI wait failed: ${expression}`);
       };
       if (callsOnly) await wait(`!!window.__airchatCallEvidence`);
+      if (callsOnly) {
+        const summary = await evaluate(require('./call-acceptance').candidatePreflightExpression);
+        fs.writeFileSync(path.join(process.env.AIRCHAT_E2E_CALL_EVIDENCE, `${name.includes('Alice') ? 'alice' : 'bob'}-candidate-preflight.json`), JSON.stringify(summary, null, 2), {mode: 0o600});
+        if (summary.addressClasses.mdns > 0) throw Error('Fixture-only mDNS disable flag was ineffective; stopping before calls');
+        console.log('PASS: fixture candidate preflight has no mDNS addresses');
+      }
       const click = async id => {
         await wait(`(()=>{const e=document.querySelector('[data-testid="${id}"]');return e?.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'})()`);
         const hitExpression = `(()=>{const e=document.querySelector('[data-testid="${id}"]');if(!e)return null;e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();const x=r.left+r.width/2,y=r.top+r.height/2;const hit=document.elementFromPoint(x,y);return hit&&(hit===e||e.contains(hit))?{x,y}:null})()`;
