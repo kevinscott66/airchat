@@ -47,6 +47,7 @@ const mockWebStreamRegistry = new Map<string, CallMediaStream>();
 const mockRemoveStream = jest.fn((url: string) => {mockWebStreamRegistry.delete(url);});
 let mockStreamSequence = 0;
 let mockNativeBridge: NativeMediaBridge | null = null;
+let mockGenerateMediaSdp = false;
 
 /** Models the queued Android bridge: track lookup vanishes on disposal while
  * an attached Java MediaStream can still retain the disposed Java wrapper. */
@@ -69,6 +70,7 @@ class NativeMediaBridge {
     const jsTracks: CallMediaTrack[] = [];
     const attached = new Set<CallMediaTrack>();
     const stream: CallMediaStream = {
+      id: `native-stream-${++mockStreamSequence}`,
       getTracks: () => [...jsTracks],
       getAudioTracks: () => jsTracks.filter(track => track.kind === 'audio'),
       getVideoTracks: () => jsTracks.filter(track => track.kind === 'video'),
@@ -108,7 +110,8 @@ class NativeMediaBridge {
 
 class MockMediaStream {
   tracks: CallMediaTrack[];
-  url = `airchat-stream:test-${++mockStreamSequence}`;
+  id = `test-${++mockStreamSequence}`;
+  url = `airchat-stream:${this.id}`;
   constructor(tracks: CallMediaTrack[] = []) { this.tracks = [...tracks]; }
   getTracks = (): CallMediaTrack[] => [...this.tracks];
   getAudioTracks = (): CallMediaTrack[] => this.tracks.filter((track) => track.kind === 'audio');
@@ -119,19 +122,36 @@ class MockMediaStream {
   toURL = (): string => {mockWebStreamRegistry.set(this.url, this); return this.url;};
 }
 type MockSender = {track: CallMediaTrack | null; replaceTrack: jest.Mock<Promise<void>, [CallMediaTrack | null]>};
-type MockTransceiver = {direction: string; receiver: {track: {kind: string}}; sender: MockSender};
+type MockTransceiver = {direction: string; receiver: {track: {kind: string}}; sender: MockSender; streams: CallMediaStream[]};
+
+function generatedMediaSdp(transceivers: MockTransceiver[]): string {
+  const streamIds = [...new Set(transceivers.flatMap(item => item.streams.map(stream => stream.id)))];
+  return ['v=0', 'a=group:BUNDLE 0 1', `a=msid-semantic: WMS${streamIds.length ? ' ' + streamIds.join(' ') : ''}`, ...transceivers.flatMap((item, index) => [
+    `m=${item.receiver.track.kind} 9 UDP/TLS/RTP/SAVPF ${index ? 96 : 111}`, `a=mid:${index}`,
+    'a=ice-ufrag:fixture', 'a=ice-pwd:fixture-only-password', 'a=fingerprint:sha-256 fixture-fingerprint',
+    'a=sendrecv', `a=msid:${item.streams[0]?.id ?? '-'} track-${index}`,
+    `a=ssrc:${100 + index} msid:${item.streams[0]?.id ?? '-'} track-${index}`,
+  ]), ''].join('\r\n');
+}
 
 class MockPeerConnection {
   ontrack: ((event: { streams?: unknown[]; track?: CallMediaTrack }) => void) | null = null;
   onicecandidate: ((event: { candidate: null }) => void) | null = null;
   remoteDescription: unknown = null;
-  addTrack = jest.fn();
+  addTrack = jest.fn((track: CallMediaTrack, stream: CallMediaStream) => {
+    let transceiver = this.transceivers.find(item => !item.sender.track && item.receiver.track.kind === track.kind);
+    if (!transceiver) transceiver = this.addTransceiver(track.kind ?? 'audio', {direction: 'sendrecv'});
+    transceiver.sender.track = track;
+    transceiver.streams = [stream];
+    transceiver.direction = 'sendrecv';
+    return transceiver.sender;
+  });
   close = jest.fn();
   transceivers: MockTransceiver[] = [];
   getTransceivers = (): MockTransceiver[] => this.transceivers;
-  addTransceiver = jest.fn((source: string | CallMediaTrack, init: {direction: string}) => {
+  addTransceiver = jest.fn((source: string | CallMediaTrack, init: {direction: string; streams?: CallMediaStream[]}) => {
     const sender: MockSender = {track: typeof source === 'string' ? null : source, replaceTrack: jest.fn(async (track) => { sender.track = track; })};
-    const transceiver = {sender, receiver: {track: {kind: typeof source === 'string' ? source : source.kind ?? 'audio'}}, direction: init.direction};
+    const transceiver = {sender, receiver: {track: {kind: typeof source === 'string' ? source : source.kind ?? 'audio'}}, direction: init.direction, streams: init.streams ?? []};
     this.transceivers.push(transceiver);
     return transceiver;
   });
@@ -141,11 +161,11 @@ class MockPeerConnection {
   }
 
   async createOffer(): Promise<{ type: 'offer'; sdp: string }> {
-    return { type: 'offer', sdp: 'offer-sdp' };
+    return { type: 'offer', sdp: mockGenerateMediaSdp ? generatedMediaSdp(this.transceivers) : 'offer-sdp' };
   }
 
   async createAnswer(): Promise<{ type: 'answer'; sdp: string }> {
-    return { type: 'answer', sdp: 'answer-sdp' };
+    return { type: 'answer', sdp: mockGenerateMediaSdp ? generatedMediaSdp(this.transceivers) : 'answer-sdp' };
   }
 
   async setLocalDescription(description: unknown): Promise<void> {
@@ -154,6 +174,11 @@ class MockPeerConnection {
 
   async setRemoteDescription(description: unknown): Promise<void> {
     this.remoteDescription = description;
+    if (mockGenerateMediaSdp && (description as {type?: string}).type === 'offer') {
+      for (const section of (description as {sdp: string}).sdp.split('\r\nm=').slice(1)) {
+        this.addTransceiver(section.split(' ')[0], {direction: 'recvonly'});
+      }
+    }
   }
 
   async addIceCandidate(_candidate: unknown): Promise<void> {
@@ -166,7 +191,7 @@ jest.mock('react-native-webrtc', () => ({
   removeStream: mockRemoveStream,
   RTCPeerConnection: MockPeerConnection,
   RTCSessionDescription: class {
-    constructor(value: unknown) { void value; }
+    constructor(value: object) { Object.assign(this, value); }
   },
   RTCIceCandidate: class {
     constructor(value: unknown) { void value; }
@@ -229,6 +254,7 @@ function cameraTrack(deviceId: string): CallMediaTrack {
 beforeEach(async () => {
   await disposeCallService();
   mockNativeBridge = null;
+  mockGenerateMediaSdp = false;
   mockOfferHandler.current = null;
   mockHangupHandler.current = null;
   mockAnswerHandler.current = null;
@@ -293,6 +319,98 @@ describe('call identity form', () => {
 });
 
 describe('call media layer', () => {
+  it('associates default-OFF outgoing audio/video with one empty stable stream without capturing devices', async () => {
+    mockGenerateMediaSdp = true;
+    await expect(initiateCall(PEER, 'peer', true)).resolves.toBe('started');
+    const connection = mockPeerConnections[0];
+    const anchor = connection.transceivers[0].streams[0];
+    expect(anchor.getTracks?.()).toEqual([]);
+    expect(connection.transceivers[1].streams[0]).toBe(anchor);
+    expect(getCallMedia().localStream).toBeNull();
+    expect(mockGetUserMedia).not.toHaveBeenCalled();
+    const offer = envelopeBody(mockSendOffer.mock.calls[0][2]).sdp as string;
+    expect(offer.match(new RegExp(`a=msid:${anchor.id} `, 'g'))).toHaveLength(2);
+    const camera = cameraTrack('rear');
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([camera]));
+    await setCallVideoEnabled(true);
+    await setCallVideoEnabled(false);
+    expect(anchor.getTracks?.()).toEqual([]);
+    expect(connection.transceivers).toHaveLength(2);
+    expect(mockSendOffer).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {audio: false, video: false}, {audio: true, video: false}, {audio: true, video: true},
+  ])('keeps initial-ON addTrack and wire-only OFF associations on signed incoming media %j', async media => {
+    mockGenerateMediaSdp = true;
+    const caller = makePeer();
+    const offer = 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\n';
+    mockOfferHandler.current?.({fromPeerId: caller.pub, sdp: await sealOffer(caller, ME, {sdp: offer, isVideo: true})});
+    await settle();
+    const localDescription = jest.spyOn(MockPeerConnection.prototype, 'setLocalDescription');
+    const audio = {kind: 'audio', enabled: true, stop: jest.fn()};
+    const video = cameraTrack('rear');
+    if (media.audio || media.video) mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([...(media.audio ? [audio] : []), ...(media.video ? [video] : [])]));
+    await expect(acceptCall(media)).resolves.toBe(true);
+    const connection = mockPeerConnections[0];
+    expect(connection.transceivers).toHaveLength(2);
+    expect(connection.addTrack).toHaveBeenCalledTimes(Number(media.audio) + Number(media.video));
+    expect(connection.transceivers.every(item => !item.sender.replaceTrack.mock.calls.length)).toBe(true);
+    const transmitted = envelopeBody(mockSendAnswer.mock.calls[0][1]).sdp as string;
+    const raw = (localDescription.mock.calls[0][0] as {sdp: string}).sdp;
+    const ids = [...transmitted.matchAll(/^a=msid:([^ ]+) /gm)].map(match => match[1]);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).not.toBe('-');
+    expect(ids[1]).toBe(ids[0]);
+    const protectedBytes = (sdp: string): string => sdp.split('\r\n').filter(line => !/^a=msid:|^a=msid-semantic:|^a=ssrc:\d+ msid:/.test(line)).join('\r\n');
+    expect(protectedBytes(transmitted)).toBe(protectedBytes(raw));
+    if (media.audio && media.video) expect(transmitted).toBe(raw);
+    else expect(raw).toContain('a=msid:- ');
+    if (!media.video) {
+      mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([cameraTrack('rear')]));
+      await expect(setCallVideoEnabled(true)).resolves.toBe(true);
+      expect(connection.transceivers).toHaveLength(2);
+      expect(mockSendAnswer).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('releases the empty association wrapper before closing the PC, then creates a fresh anchor for the next call', async () => {
+    await initiateCall(PEER, 'peer', true);
+    const connection = mockPeerConnections[0];
+    const anchor = connection.transceivers[0].streams[0] as MockMediaStream;
+    await hangupCall();
+    expect(anchor.release).toHaveBeenCalledWith(false);
+    expect(anchor.release.mock.invocationCallOrder[0]).toBeLessThan(connection.close.mock.invocationCallOrder[0]);
+    await initiateCall(PEER, 'peer', true);
+    expect(mockPeerConnections[1].transceivers[0].streams[0]).not.toBe(anchor);
+    expect(mockGetUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('does not send an unproven streamless generated SDP shape and cleans up its anchor safely', async () => {
+    mockGenerateMediaSdp = true;
+    const caller = makePeer();
+    mockOfferHandler.current?.({fromPeerId: caller.pub, sdp: await sealOffer(caller, ME, {
+      sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\n',
+    })});
+    await settle();
+    jest.spyOn(MockPeerConnection.prototype, 'createAnswer').mockImplementationOnce(async function (this: MockPeerConnection) {
+      return {type: 'answer', sdp: generatedMediaSdp(this.transceivers).replace('a=msid-semantic: WMS\r\n', '')};
+    });
+    await expect(acceptCall()).resolves.toBe(false);
+    await settle();
+    expect(mockSendAnswer.mock.calls.map(([, body]) => envelopeBody(body))).toEqual([
+      expect.objectContaining({kind: 'answer', control: 'declined'}),
+    ]);
+    const connection = mockPeerConnections[0];
+    expect(connection.close).toHaveBeenCalled();
+    const association = connection.transceivers[0].streams[0];
+    // The incoming reserved sender has no stream; its empty association wrapper
+    // is still released through the owned browser registry during failure.
+    expect(association).toBeUndefined();
+    expect(mockWebStreamRegistry.size).toBe(0);
+    expect(mockGetUserMedia).not.toHaveBeenCalled();
+  });
+
   it('detaches native local/receiver wrappers before disposing their tracks or peer connection', async () => {
     const bridge = mockNativeBridge = new NativeMediaBridge();
     const audio = bridge.track('audio');
@@ -311,7 +429,7 @@ describe('call media layer', () => {
     expect(() => bridge.flush()).not.toThrow();
     expect(bridge.disposed.has(audio)).toBe(true);
     expect(bridge.disposed.has(video)).toBe(true);
-    expect(bridge.wrappersReleased).toBe(3);
+    expect(bridge.wrappersReleased).toBe(4);
   });
 
   it('disposes late cancelled native capture only after releasing its wrapper', async () => {

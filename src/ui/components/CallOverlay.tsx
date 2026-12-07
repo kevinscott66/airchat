@@ -221,7 +221,7 @@ function CallControl({ icon, label, caption = label, tone, overMedia, active = f
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ selected: active }}
+      accessibilityState={{ selected: active, busy: loading }}
     >
       <CallGlass
         tone={tone}
@@ -390,7 +390,8 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
     return () => { cancelled = true; };
   }, [call?.peerPubB64, call?.state, locked]);
 
-  const joinIncoming = useCallback(async (preferences: CallMediaPreferences): Promise<boolean> => {
+  const joinIncoming = useCallback(async (preferences: CallMediaPreferences, source: 'prejoin' | 'locked' = 'prejoin'): Promise<boolean> => {
+    log.info('ui_call_accept_action', { source, audio: preferences.audio, video: preferences.video });
     if (acceptController.current) return false;
     const controller = new AbortController();
     acceptController.current = controller;
@@ -399,7 +400,7 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
     finally { if (acceptController.current === controller) acceptController.current = null; }
   }, []);
   const onAccept = useCallback(() => {
-    void joinIncoming({ audio: false, video: false })
+    void joinIncoming({ audio: false, video: false }, 'locked')
       .then((ok) => { if (!ok) showError('Не удалось принять звонок'); })
       .catch(() => { showError('Не удалось принять звонок'); });
   }, [joinIncoming]);
@@ -488,7 +489,7 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
       ? 'Вызов…'
       : isConnected
         ? (call.connectedAt ? formatClockDuration(elapsed) : 'Соединение…')
-        : 'Звонок завершён';
+        : (call.endReason === 'media_setup_timeout' ? 'Не удалось соединиться' : 'Звонок завершён');
   const localUrl = streamUrl(media.localStream);
   const remoteUrl = streamUrl(media.remoteStream);
   const hasLocalVideo = call.isVideo && !!localUrl && !!media.localStream?.getVideoTracks?.().some((track) => track.readyState !== 'ended');

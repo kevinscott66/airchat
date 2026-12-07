@@ -47,6 +47,45 @@ RNWebRTC Android queues these operations: disposing a track before wrapper
 detachment can leave a disposed Java track inside MediaStream.dispose and crash
 outside JavaScript error handling. Preview cleanup follows the same order.
 
+## Stable stream association and older receivers
+
+Each connection owns one empty sender-association stream, separate from local
+preview/render wrappers. Creating it captures no device. Initial enabled tracks
+use standard `addTrack(track, association)`; initially absent tracks reserve
+sendrecv transceivers associated with that same stream. Enabling later still
+uses the existing sender and `replaceTrack`, preserving the negotiated sections.
+
+An incoming offer's existing receiver transceivers cannot acquire stream IDs
+through native M124 `replaceTrack`. Only our locally generated answer's proven
+`msid:- <track>` shape is associated with the stable stream in the signed wire
+copy. Native `setLocalDescription` receives the original answer. Already bound
+initial-ON SDP and transport/fingerprint/ICE/BUNDLE/codec metadata remain
+unchanged. Unproven missing/ambiguous streamless associations fail before an SDP
+answer is signed; no generic remote SDP rewriting is performed. The empty
+association wrapper is released before PC closure and never owns capture tracks.
+
+This keeps older handlers that require `ontrack.streams[0]` and ignore repeat
+events for the same stream compatible with device OFF/ON. An isolated synthetic
+Chrome probe verified the first assigned stream already contains both media
+tracks, subsequent replacement adds no transceiver, decoded audio energy and RTP
+increase in both directions, and actual video sinks render changing pixels.
+This browser result does not certify native/iPhone playback or physical sound.
+
+## Setup deadline and optional relay
+
+After authenticated SDP acceptance, a call whose ICE remains unconnected has a
+60-second setup deadline. Its callback is tied to the exact PC, call ID,
+generation and timer identity. Connected/completed ICE and every cleanup path
+clear it. An established call, including an OFF/OFF call, has no duration limit
+from this timer. Failure uses the existing signed hangup and failed/null-duration
+call-log outcome; the local ended screen says “Не удалось соединиться”.
+
+Optional authenticated relay credentials are appended to configured ICE servers
+when preparing a connection. With an old server or disabled capability there is
+no additional request or wait; existing direct/static paths remain available.
+See [TURN contract and deployment/acceptance limits](turn-fallback.md). Preparing
+this code does not deploy or enable a relay or certify native media connectivity.
+
 ## Rendering and browser playback
 
 `callMediaView.ts` shares native/web RTCView loading and preview cleanup.

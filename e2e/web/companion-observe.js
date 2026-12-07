@@ -28,13 +28,16 @@ async function main() {
       const pc=window.__airchatCallEvidence.pcs.at(-1);
       if(!pc)return {absent:true};
       const addresses=description=>(description?.sdp??'').split(/\\r?\\n/).filter(l=>l.startsWith('a=candidate:')).map(l=>l.split(' ')[4]);
+      const msid=description=>{const sessionLines=(description?.sdp??'').split(/\\r?\\n/);const wms=sessionLines.filter(line=>line.startsWith('a=msid-semantic:'));const sections=(description?.sdp??'').split(/\\r?\\nm=/).slice(1);return {type:description?.type??null,wmsWildcard:wms.some(line=>/^a=msid-semantic:\\s*WMS \\*(?:\\s|$)/.test(line)),wmsAttributeCount:wms.length,wmsEmpty:wms.some(line=>/^a=msid-semantic:\\s*WMS\\s*$/.test(line)),wmsUnboundTokenCount:wms.flatMap(line=>line.trim().split(/\\s+/).slice(2)).filter(token=>token==='-').length,wmsBoundTokenCount:wms.flatMap(line=>line.trim().split(/\\s+/).slice(2)).filter(token=>token&&token!=='-'&&token!=='*').length,media:sections.map(section=>{const lines=section.split(/\\r?\\n/);const attributes=lines.filter(line=>line.startsWith('a=msid:')).map(line=>line.slice(7).split(' ')[0]);return {kind:lines[0].split(' ')[0],msidCount:attributes.length,boundMsidCount:attributes.filter(id=>id&&id!=='-').length,streamlessMsidCount:attributes.filter(id=>id==='-').length,uniqueBoundStreamCount:new Set(attributes.filter(id=>id&&id!=='-')).size};})};};
+      if(${process.argv.includes('--msid-only')})return {msid:{local:msid(pc.localDescription),remote:msid(pc.remoteDescription)}};
       const audio=[];
       try{for(const s of (await pc.getStats()).values())if((s.kind||s.mediaType)==='audio'&&['inbound-rtp','outbound-rtp','media-source'].includes(s.type))audio.push({type:s.type,packets:s.packetsReceived??s.packetsSent??null,bytes:s.bytesReceived??s.bytesSent??null,audioLevel:s.audioLevel??null,totalAudioEnergy:s.totalAudioEnergy??null,totalSamplesDuration:s.totalSamplesDuration??null});}catch{}
-      return {local:addresses(pc.localDescription),remote:addresses(pc.remoteDescription),state:pc.connectionState,ice:pc.iceConnectionState,gathering:pc.iceGatheringState,audio};
+      return {local:addresses(pc.localDescription),remote:addresses(pc.remoteDescription),msid:{local:msid(pc.localDescription),remote:msid(pc.remoteDescription)},state:pc.connectionState,ice:pc.iceConnectionState,gathering:pc.iceGatheringState,audio};
     })()`}, sessionId);
     if (result.exceptionDetails) throw Error('Observation unavailable');
     const value = result.result.value;
     if (value.absent) throw Error('No observed call');
+    if(process.argv.includes('--msid-only')){fs.writeFileSync(path.join(directory, `${name}.json`), JSON.stringify(value.msid,null,2),{mode:0o600});console.log(JSON.stringify(value.msid));return;}
     const classify = address => address.endsWith('.local') ? 'mdns' : address === '::1' || /^127\./.test(address) ? 'loopback' : /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(address) || /^(fc|fd|fe[89ab])/i.test(address) ? 'private' : 'public';
     const counts = addresses => addresses.reduce((total, address) => {total[classify(address)]++;return total;}, {mdns:0,loopback:0,private:0,public:0});
     const interfaces = Object.values(os.networkInterfaces()).flat().filter(item => item && item.family === 'IPv4' && classify(item.address) === 'private');
@@ -62,6 +65,7 @@ async function main() {
       mdnsResolvedWithin1500ms: value.state === 'closed' ? null : resolved,
       mdnsResolvedToOwnPrivateInterface: value.state === 'closed' ? null : resolvedToOwnInterface,
       audio: value.audio,
+      msid: value.msid,
     };
     fs.writeFileSync(path.join(directory, `${name}.json`), JSON.stringify(summary, null, 2), {mode:0o600});
     console.log(JSON.stringify(summary));

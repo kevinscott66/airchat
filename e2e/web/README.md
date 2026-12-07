@@ -78,6 +78,13 @@ by the scoped browser configuration; production network/security settings were
 unchanged. This is a local Chrome fake-device result, not evidence of native
 capture, real acoustic quality, multi-camera hardware or external network traversal.
 
+The full scoped scenario also passed in one controlled run on the fresh
+4.32.1104 application export with stable sender associations and the optional
+TURN module split. Both peers rendered changing 640×480 video; all eight call
+checks, including voice reception before enabling the receiver microphone and
+both hangup cleanups, passed. The local signaling server does not advertise TURN
+leases, so this run verifies the direct-call path, not relay connectivity.
+
 ## Physical Android browser companion
 
 `android-companion.js <fresh-export> <task-evidence-directory>` keeps one owned

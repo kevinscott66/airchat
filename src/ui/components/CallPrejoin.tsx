@@ -12,6 +12,7 @@ import { useColors } from '../ThemeContext';
 import { GlassSurface } from './GlassSurface';
 import { nameInitials } from '../../core/social/contactLabel';
 import { showError } from './userFeedback';
+import { log } from '../../core/logger';
 
 export type CallPrejoinProps = {
   name: string;
@@ -77,6 +78,7 @@ export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel 
   };
   const join = async (): Promise<void> => {
     if (busy || joining) return;
+    log.info('ui_call_prejoin_action', { control: 'join', incoming, audio: preferences.audio, video: preferences.video });
     setJoining(true); setError('');
     generation.current += 1;
     const selected = { ...preferences };
@@ -96,7 +98,7 @@ export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel 
   return (
     <AppModal visible transparent animationType="fade" onRequestClose={onCancel}>
       <View style={[s.overlay, { paddingTop: insets.top + spacing.md }, desktop && s.overlayDesktop]}>
-        <AppPressable noScale accessible={false} style={[StyleSheet.absoluteFill, { backgroundColor: scrim.modal }]} onPress={onCancel} />
+        <AppPressable noScale accessibilityRole="button" accessibilityLabel={incoming ? 'Отклонить звонок' : 'Закрыть подготовку к звонку'} style={[StyleSheet.absoluteFill, { backgroundColor: scrim.modal }]} onPress={onCancel} />
         <GlassSurface variant="prominent" style={[s.sheet, { maxHeight: height - insets.top - spacing.md }, desktop && s.sheetDesktop]}>
           <View style={s.heading}>
             <View style={[s.avatar, { backgroundColor: colors.background }]}><Text style={[s.initials, { color: colors.text }]}>{nameInitials(name)}</Text></View>
@@ -111,11 +113,11 @@ export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel 
               <CallRtcView key={url} style={StyleSheet.absoluteFill} streamURL={url} mirror={mirror} objectFit="cover" zOrder={0} accessibilityLabel="Предпросмотр вашей камеры" {...(Platform.OS === 'web' ? { muted: true } : {})} />
             </View>}
             <View style={s.deviceRow}>
-              <AppPressable accessibilityRole="switch" accessibilityLabel="Микрофон" {...(Platform.OS === 'web' ? { 'aria-checked': preferences.audio, 'aria-disabled': disabled } : {})} accessibilityState={{ checked: preferences.audio, disabled }} disabled={disabled} onPress={() => { void change({ ...preferences, audio: !preferences.audio }); }} style={s.device}>
+              <AppPressable accessibilityRole="switch" accessibilityLabel="Микрофон" {...(Platform.OS === 'web' ? { 'aria-checked': preferences.audio, 'aria-disabled': disabled } : {})} accessibilityState={{ checked: preferences.audio, disabled }} disabled={disabled} onPress={() => { log.info('ui_call_prejoin_action', { control: 'microphone', incoming, audio: preferences.audio, video: preferences.video }); void change({ ...preferences, audio: !preferences.audio }); }} style={s.device}>
                 <View style={[s.deviceGlyph, { backgroundColor: preferences.audio ? colors.primary : colors.background }]}><Ionicons name={preferences.audio ? 'mic' : 'mic-off'} size={24} color={preferences.audio ? primary.text : colors.textMuted} /></View>
                 <Text style={[s.label, { color: colors.text }]}>Микрофон</Text>
               </AppPressable>
-              {isVideo && <AppPressable accessibilityRole="switch" accessibilityLabel="Камера" {...(Platform.OS === 'web' ? { 'aria-checked': preferences.video, 'aria-disabled': disabled } : {})} accessibilityState={{ checked: preferences.video, disabled }} disabled={disabled} onPress={() => { void change({ ...preferences, video: !preferences.video }); }} style={s.device}>
+              {isVideo && <AppPressable accessibilityRole="switch" accessibilityLabel="Камера" {...(Platform.OS === 'web' ? { 'aria-checked': preferences.video, 'aria-disabled': disabled } : {})} accessibilityState={{ checked: preferences.video, disabled }} disabled={disabled} onPress={() => { log.info('ui_call_prejoin_action', { control: 'camera', incoming, audio: preferences.audio, video: preferences.video }); void change({ ...preferences, video: !preferences.video }); }} style={s.device}>
                 <View style={[s.deviceGlyph, { backgroundColor: preferences.video ? colors.primary : colors.background }]}><Ionicons name={preferences.video ? 'videocam' : 'videocam-off'} size={24} color={preferences.video ? primary.text : colors.textMuted} /></View>
                 <Text style={[s.label, { color: colors.text }]}>Камера</Text>
               </AppPressable>}
