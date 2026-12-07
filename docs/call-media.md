@@ -33,7 +33,10 @@ Audio and video operations are independent; camera work must never block mute.
 
 Camera switching is offered only after enumeration proves at least two unique
 video inputs and local video is enabled. Switching awaits native constraints or
-a browser track replacement. A single-camera computer has no flip button.
+a browser track replacement. The selected device is retained across camera OFF/ON
+within that call and reset at teardown; mirroring follows actual track facing
+metadata rather than the number of flip presses. A single-camera computer has no
+flip button.
 
 Remote track events may be streamless, split across streams, or append video to
 an existing stream. The service builds fresh aggregate wrappers while retaining

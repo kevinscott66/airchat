@@ -61,7 +61,7 @@ import { nameInitials } from '../../core/social/contactLabel';
 import { callerDisplay, type CallerDisplay } from './callerDisplay';
 import { rawErrorText } from './userErrorText';
 import { showError } from './userFeedback';
-import { CallRtcView as RtcView, streamUrl, resumeCallPlayback } from './callMediaView';
+import { CallRtcView as RtcView, streamUrl, resumeCallPlayback, isLocalPreviewMirrored } from './callMediaView';
 import { CallPrejoin } from './CallPrejoin';
 import { subscribeCallPreparation, cancelCallPreparation, joinPreparedCall, type CallPreparation } from '../callPreparation';
 
@@ -268,9 +268,10 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
   const mediaIntent = useRef<{ audio?: boolean; video?: boolean }>({});
   const mediaSequence = useRef({ audio: 0, video: 0 });
   const [pendingMedia, setPendingMedia] = useState<{ audio?: boolean; video?: boolean }>({});
-  const flipping = useRef(false);
+  const flipping = useRef<number | null>(null);
   const [readyVideoUrl, setReadyVideoUrl] = useState<string | null>(null);
   const [blockedAudioUrl, setBlockedAudioUrl] = useState<string | null>(null);
+  const callFinished = !call || call.state === 'ended' || call.state === 'idle';
   useEffect(() => subscribeCallPreparation(setPreparation), []);
   useEffect(() => {
     if (locked || call?.state === 'incoming') cancelCallPreparation();
@@ -281,7 +282,6 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
     acceptController.current?.abort();
   }, []);
   const [speakerOn, setSpeakerOn] = useState(false);
-  const [frontCamera, setFrontCamera] = useState(true);
   const [elapsed, setElapsed] = useState(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -292,6 +292,7 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
     sequence.audio += 1;
     sequence.video += 1;
     mediaIntent.current = {};
+    flipping.current = null;
     setPendingMedia({});
     setReadyVideoUrl(null);
     setBlockedAudioUrl(null);
@@ -299,7 +300,7 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
       sequence.audio += 1;
       sequence.video += 1;
     };
-  }, [call?.peerPubB64, call?.startedAt]);
+  }, [call?.peerPubB64, call?.startedAt, callFinished]);
 
 
   useEffect(() => {
@@ -322,7 +323,6 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
 
       if (!info || info.state === 'idle' || info.state === 'ended') {
         setSpeakerOn(false);
-        setFrontCamera(true);
         if (Platform.OS !== 'web') void setAudioModeAsync({ allowsRecording: false, playsInSilentMode: false }).catch(() => {});
       } else if (info.state === 'connected' && Platform.OS !== 'web') {
         void setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true, shouldRouteThroughEarpiece: !speakerOn }).catch(() => {});
@@ -403,6 +403,11 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
   }, [joinIncoming]);
   const onHangup = useCallback(() => {
     Vibration.cancel();
+    mediaSequence.current.audio += 1;
+    mediaSequence.current.video += 1;
+    mediaIntent.current = {};
+    flipping.current = null;
+    setPendingMedia({});
     acceptController.current?.abort(); acceptController.current = null;
     void hangupCall();
   }, []);
@@ -426,13 +431,13 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
   const onMute = useCallback(() => changeMedia('audio', media.localAudioEnabled), [changeMedia, media.localAudioEnabled]);
   const onVideoToggle = useCallback(() => changeMedia('video', media.localVideoEnabled), [changeMedia, media.localVideoEnabled]);
   const onCameraFlip = useCallback(() => {
-    if (flipping.current) return;
-    flipping.current = true;
+    if (flipping.current !== null) return;
+    const request = mediaSequence.current.video;
+    flipping.current = request;
     void switchCamera().then((ok) => {
-      if (ok) setFrontCamera((current) => !current);
-      else if (mediaIntent.current.video !== false) showError('Переключение камеры недоступно');
-    }).catch(() => { if (mediaIntent.current.video !== false) showError('Не удалось сменить камеру'); })
-      .finally(() => { flipping.current = false; });
+      if (mediaSequence.current.video === request && !ok) showError('Переключение камеры недоступно');
+    }).catch(() => { if (mediaSequence.current.video === request) showError('Не удалось сменить камеру'); })
+      .finally(() => { if (flipping.current === request) flipping.current = null; });
   }, []);
   const onSpeakerToggle = useCallback(() => {
     setSpeakerOn((current) => {
@@ -516,7 +521,7 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
               </CallGlass>
               {hasLocalVideo && media.localVideoEnabled && RtcView ? (
                 <View style={[s.localPreviewFrame, { borderColor: withAlpha(mediaScrim.ink, glass.rim) }]}>
-                  <RtcView style={s.localPreview} streamURL={localUrl ?? undefined} objectFit="cover" mirror={frontCamera} {...(Platform.OS === 'web' ? { muted: true } : {})} zOrder={1} accessibilityLabel="Предпросмотр вашей камеры" />
+                  <RtcView style={s.localPreview} streamURL={localUrl ?? undefined} objectFit="cover" mirror={isLocalPreviewMirrored(media.localStream)} {...(Platform.OS === 'web' ? { muted: true } : {})} zOrder={1} accessibilityLabel="Предпросмотр вашей камеры" />
                 </View>
               ) : (
                 <CallGlass tone={tone} fill={tone.chip} overMedia={hasRemoteVideo} style={[s.localPreviewFrame, s.localVideoOff]}>

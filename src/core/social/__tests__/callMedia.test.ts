@@ -163,6 +163,10 @@ function settle(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function cameraTrack(deviceId: string): CallMediaTrack {
+  return {kind: 'video', enabled: true, stop: jest.fn(), getSettings: () => ({deviceId})};
+}
+
 beforeEach(async () => {
   await disposeCallService();
   mockOfferHandler.current = null;
@@ -227,6 +231,57 @@ describe('call identity form', () => {
 });
 
 describe('call media layer', () => {
+  it.each([true, false])('keeps outgoing prejoin rear selection across camera OFF/ON (initial video=%s)', async (video) => {
+    if (video) mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([cameraTrack('rear')]));
+    await expect(initiateCall(PEER, 'peer', true, {audio: false, video, videoDeviceId: 'rear'})).resolves.toBe('started');
+    if (!video) expect(mockGetUserMedia).not.toHaveBeenCalled();
+    await setCallVideoEnabled(false);
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([cameraTrack('rear')]));
+    await expect(setCallVideoEnabled(true)).resolves.toBe(true);
+    expect(mockGetUserMedia).toHaveBeenLastCalledWith({audio: false, video: {deviceId: {exact: 'rear'}}});
+  });
+
+  it.each([true, false])('keeps incoming prejoin rear selection across camera OFF/ON (initial video=%s)', async (video) => {
+    const caller = makePeer();
+    mockOfferHandler.current?.({fromPeerId: caller.pub, sdp: await sealOffer(caller, ME, {isVideo: true})});
+    await settle();
+    if (video) mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([cameraTrack('rear')]));
+    await expect(acceptCall({audio: false, video, videoDeviceId: 'rear'})).resolves.toBe(true);
+    if (!video) expect(mockGetUserMedia).not.toHaveBeenCalled();
+    await setCallVideoEnabled(false);
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([cameraTrack('rear')]));
+    await expect(setCallVideoEnabled(true)).resolves.toBe(true);
+    expect(mockGetUserMedia).toHaveBeenLastCalledWith({audio: false, video: {deviceId: {exact: 'rear'}}});
+  });
+
+  it('keeps the successfully switched native camera across OFF/ON', async () => {
+    let activeDeviceId = 'front';
+    const front = {...cameraTrack('front'), getSettings: () => ({deviceId: activeDeviceId}),
+      applyConstraints: jest.fn(async (constraints: MediaTrackConstraints) => {activeDeviceId = constraints.deviceId as string;})};
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([front]));
+    await initiateCall(PEER, 'peer', true, {audio: false, video: true, videoDeviceId: 'front'});
+    await expect(switchCamera()).resolves.toBe(true);
+    expect(activeDeviceId).toBe('rear');
+    await setCallVideoEnabled(false);
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([cameraTrack('rear')]));
+    await expect(setCallVideoEnabled(true)).resolves.toBe(true);
+    expect(mockGetUserMedia).toHaveBeenLastCalledWith({audio: false, video: {deviceId: {exact: 'rear'}}});
+  });
+
+  it('remembers the actual acquired camera ID and resets selection for a new call', async () => {
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([cameraTrack('actual-camera')]));
+    await initiateCall(PEER, 'peer', true, {audio: false, video: true, videoDeviceId: 'requested-camera'});
+    await setCallVideoEnabled(false);
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([cameraTrack('actual-camera')]));
+    await expect(setCallVideoEnabled(true)).resolves.toBe(true);
+    expect(mockGetUserMedia).toHaveBeenLastCalledWith({audio: false, video: {deviceId: {exact: 'actual-camera'}}});
+    await hangupCall();
+    await initiateCall(PEER, 'new call', true);
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([cameraTrack('default-camera')]));
+    await expect(setCallVideoEnabled(true)).resolves.toBe(true);
+    expect(mockGetUserMedia).toHaveBeenLastCalledWith({audio: false, video: true});
+  });
+
   it('joins a video call with both devices off, reserves sendrecv media, then enables without a new offer', async () => {
     expect(getCallMedia()).toMatchObject({localAudioEnabled: false, localVideoEnabled: false, canSwitchCamera: false});
     await expect(initiateCall(PEER, 'peer', true)).resolves.toBe('started');
@@ -501,6 +556,11 @@ describe('call media layer', () => {
     expect(mockPeerConnections[0].transceivers[1].sender.track).toBe(rear);
     expect(first.stop).toHaveBeenCalled();
     expect(getCallMedia().localStream?.getVideoTracks?.()).toEqual([rear]);
+    expect(mockSendOffer).toHaveBeenCalledTimes(1);
+    await setCallVideoEnabled(false);
+    mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([cameraTrack('rear')]));
+    await expect(setCallVideoEnabled(true)).resolves.toBe(true);
+    expect(mockGetUserMedia).toHaveBeenLastCalledWith({audio: false, video: {deviceId: {exact: 'rear'}}});
     expect(mockSendOffer).toHaveBeenCalledTimes(1);
   });
 
