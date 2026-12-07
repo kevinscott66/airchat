@@ -26,7 +26,7 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Image, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { FontAwesome6, Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
 
@@ -41,7 +41,6 @@ import { userErrorText } from '../../userErrorText';
 import { useColors } from '../../../ThemeContext';
 import { font, glass, radius, spacing, withAlpha } from '../../../theme';
 import {
-  PRONOUNS_MAX,
   profileCompletionPct,
   profileRenameErrorText,
   usernameClaimErrorText,
@@ -202,7 +201,7 @@ export function ProfileEditModal({
         avatar: face === null,
         name: name === null,
         handle: handle === null,
-        pronouns: pronouns === null,
+        pronouns: false, // Retained legacy data is no longer an editable field.
         status: status === null,
         bio: bio === null,
       });
@@ -626,7 +625,7 @@ export function ProfileEditModal({
                 testID="profile_edit_handle"
               />
               {badge && badge.username === draft.handle ? (
-                <VerifiedMark size={15} label="Официальный аккаунт" />
+                <VerifiedMark size={15} expiresAt={badge?.expiresAt} label="Официальный аккаунт" />
               ) : null}
             </View>
             <Text style={[styles.hint, { color: colors.textSecondary }]}>
@@ -640,17 +639,6 @@ export function ProfileEditModal({
                 {unreadNote}
               </Text>
             ) : null}
-
-            <Text style={[styles.label, { color: colors.textSecondary }]}>Местоимения</Text>
-            <TextInput
-              style={fieldStyle}
-              value={draft.pronouns}
-              onChangeText={(v) => set({ pronouns: v })}
-              placeholder="он/его, она/её, они/их…"
-              placeholderTextColor={colors.textSecondary}
-              maxLength={PRONOUNS_MAX}
-              testID="profile_edit_pronouns"
-            />
 
             <Text style={[styles.label, { color: colors.textSecondary }]}>Статус</Text>
             <TextInput
@@ -708,18 +696,14 @@ export function ProfileEditModal({
                   accessibilityLabel={`${PLATFORM_LABEL[pf]}: ${state === 'verified' ? 'подтверждено' : state === 'claimed' ? 'без подтверждения' : 'не привязано'}`}
                   testID={pf === 'x' ? 'profile_edit_twitter' : 'profile_edit_github'}
                 >
-                  <Ionicons
-                    name={pf === 'x' ? 'logo-twitter' : 'logo-github'}
-                    size={18}
-                    color={colors.textSecondary}
-                  />
+                  {pf === 'x' ? <FontAwesome6 name="x-twitter" size={18} color={colors.textSecondary} /> : <Ionicons name="logo-github" size={18} color={colors.textSecondary} />}
                   <View style={styles.linkTextBox}>
                     <Text style={[styles.linkTitle, { color: colors.text }]} numberOfLines={1}>
                       {state === 'empty' ? `Привязать ${PLATFORM_LABEL[pf]}` : handle}
                     </Text>
                     {state === 'empty' ? null : (
                       <Text style={[styles.linkState, { color: state === 'verified' ? colors.success : colors.textSecondary }]}>
-                        {state === 'verified' ? 'Подтверждено публикацией' : 'Без подтверждения'}
+                        {state === 'verified' ? (proofs[pf]?.source === 'airchat' ? 'Подтверждено AirChat' : 'Подтверждено публикацией') : 'Без подтверждения'}
                       </Text>
                     )}
                   </View>

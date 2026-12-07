@@ -15,7 +15,7 @@ import {
 
 export type IceServer = { urls: string; username?: string; credential?: string };
 
-export async function getIceServers(): Promise<IceServer[]> {
+export async function getIceServers(signaling?: WebRTCSignaling | null): Promise<IceServer[]> {
   try {
     const cfg = await loadConfig();
     const stun = cfg.webrtc.stunServers.map((s) => ({ urls: s.urls }));
@@ -24,7 +24,10 @@ export async function getIceServers(): Promise<IceServer[]> {
       username: t.username,
       credential: t.credential,
     }));
-    return [...stun, ...turn];
+    // Optional leases never replace user-configured STUN/TURN or force relay.
+    let leased: IceServer[] = [];
+    try { leased = await signaling?.getTurnServers?.() ?? []; } catch { /* optional relay never removes configured routes */ }
+    return [...stun, ...turn, ...leased];
   } catch (e) {
     log.warn('webrtc_ice_config_failed', {
       err: e instanceof Error ? e.message : String(e),
@@ -101,6 +104,51 @@ export class WebRTCSignaling {
   private registrationChallenge: string | null = null;
   private registration: { roomId: string; peerId: string; pair: KeyPairBytes } | null = null;
   private registered = false;
+  private turnGeneration = 0;
+  private turnSession: import('./turnLease').TurnLeaseSession | null = null;
+  private cancelTurnLoad: (() => void) | null = null;
+
+  private resetTurn(): void {
+    this.turnGeneration += 1;
+    this.cancelTurnLoad?.();
+    this.cancelTurnLoad = null;
+    this.turnSession?.dispose();
+    this.turnSession = null;
+  }
+
+  /** Platform chunk loading is optional and isolated from authenticated readiness. */
+  protected loadTurnLeaseModule(): Promise<typeof import('./turnLease')> {
+    return import('./turnLease');
+  }
+
+  private prepareTurn(socket: Socket, generation: number, initialLease: unknown): Promise<void> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (module?: typeof import('./turnLease')): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.cancelTurnLoad = null;
+        if (module && socket === this.socket && generation === this.turnGeneration && socket.connected) {
+          try {
+            this.turnSession = new module.TurnLeaseSession(this.url,
+              (reply) => { socket.emit('ice-servers', {}, reply); },
+              () => socket === this.socket && generation === this.turnGeneration && this.isRegistered(), initialLease);
+          } catch { /* Optional chunk failure leaves configured/direct routes available. */ }
+        }
+        resolve();
+      };
+      const timer = setTimeout(() => finish(), 2500);
+      this.cancelTurnLoad = () => finish();
+      try { void this.loadTurnLeaseModule().then(finish, () => finish()); } catch { finish(); }
+    });
+  }
+
+  /** Old servers never load the optional lease module or wait for its network. */
+  async getTurnServers(): Promise<IceServer[]> {
+    return this.isRegistered() ? this.turnSession?.getServers() ?? [] : [];
+  }
+
   private connectInFlight: Promise<void> | null = null;
   private registerInFlight: Promise<void> | null = null;
   private challengeWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
@@ -172,6 +220,7 @@ export class WebRTCSignaling {
       this.socket = null;
     }
     this.registrationChallenge = null;
+    this.resetTurn();
     const socket = io(this.url, {
       transports: ['websocket', 'polling'],
       reconnection: true,
@@ -185,6 +234,7 @@ export class WebRTCSignaling {
       if (socket === this.socket) {
         this.registrationChallenge = null;
         this.registered = false;
+        this.resetTurn();
         this.failChallengeWaiters(CHALLENGE_ABORTED_REASON);
       }
     });
@@ -232,6 +282,7 @@ export class WebRTCSignaling {
     this.socket = null;
     this.registrationChallenge = null;
     this.registered = false;
+    this.resetTurn();
   }
 
   constructor(signalingUrl?: string) {
@@ -258,20 +309,35 @@ export class WebRTCSignaling {
     this.registerInFlight = (async () => {
       await this.connect();
       if (!this.socket || !this.registrationChallenge) throw new Error('registration_challenge_missing');
-      const message = new TextEncoder().encode(`${this.registrationChallenge}\n${roomId}\n${peerId}`);
+      const socket = this.socket;
+      const challenge = this.registrationChallenge;
+      this.resetTurn();
+      const generation = this.turnGeneration;
+      const message = new TextEncoder().encode(`${challenge}\n${roomId}\n${peerId}`);
       const signature = Buffer.from(await signBytes(pair.secretKey, message)).toString('base64');
+      if (socket !== this.socket || !socket.connected || challenge !== this.registrationChallenge) throw new Error('registration_aborted');
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('registration_timeout')), 5000);
-        this.socket?.emit(
-          'register',
-          { roomId, peerId, signature },
-          (reply: { ok?: boolean; error?: string }) => {
-            clearTimeout(timer);
-            if (reply?.ok) resolve();
-            else reject(new Error(reply?.error || 'registration_rejected'));
-          },
-        );
+        let settled = false;
+        const finish = (reply?: { ok?: boolean; error?: string; capabilities?: { iceServers?: unknown }; iceServers?: unknown }): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (socket !== this.socket || generation !== this.turnGeneration || !socket.connected) { reject(new Error('registration_aborted')); return; }
+          if (reply?.ok !== true) { reject(new Error(reply?.error || 'registration_rejected')); return; }
+          if (reply.capabilities?.iceServers === 1) {
+            void this.prepareTurn(socket, generation, reply.iceServers).then(resolve, resolve);
+          } else resolve();
+        };
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          reject(new Error('registration_timeout'));
+        }, 5000);
+        // The earlier `registered` event is not readiness. Only a verified ACK
+        // can load the optional lease chunk; its bounded failure keeps direct ICE.
+        try { socket.emit('register', { roomId, peerId, signature }, finish); } catch { finish(); }
       });
+      if (socket !== this.socket || generation !== this.turnGeneration || !socket.connected) throw new Error('registration_aborted');
       this.registration = { roomId, peerId, pair };
       this.registered = true;
     })().finally(() => {
@@ -416,6 +482,7 @@ export class WebRTCSignaling {
   disconnect(): void {
     this.registration = null;
     this.registered = false;
+    this.resetTurn();
     this.registrationChallenge = null;
     for (const waiter of this.challengeWaiters.splice(0)) {
       waiter.reject(new Error('signaling_disconnected'));

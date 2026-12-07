@@ -1,0 +1,21 @@
+[Unit]
+Description=Renew approved AirChat verification signatures
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/usr/local/lib/airchat-verification
+ExecStart=/opt/node-v22.14.0-linux-x64/bin/node /usr/local/lib/airchat-verification/verification-admin.js refresh
+RuntimeDirectory=airchat-verification
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+TimeoutStartSec=60
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/airchat-verification /var/lib/airchat-verification-public /run/airchat-verification
+MemoryMax=128M
+

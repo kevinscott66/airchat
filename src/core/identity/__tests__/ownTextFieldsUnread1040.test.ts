@@ -98,7 +98,7 @@ describe('форма исходников', () => {
 
   it('исход чтения попадает в отметку, а отметка — в текст над формой', () => {
     const m = MODAL();
-    expect(m).toContain('pronouns: pronouns === null,');
+    expect(m).toContain('pronouns: false,');
     expect(m).toContain('status: status === null,');
     expect(m).toContain('bio: bio === null,');
     expect(m).toContain('const unreadNote = ownCardFieldsUnreadText(unreadFields);');

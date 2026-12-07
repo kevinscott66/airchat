@@ -34,14 +34,14 @@ case "$SVC" in
     DEST=/opt/airchat-signaling
     UNIT=airchat-signaling
     PORT=3001
-    FILES=(index.js push.js wire.js tokenStore.js webpush.js vapid-keys.js package.json package-lock.json)
+    FILES=(index.js push.js wire.js turn.js tokenStore.js webpush.js vapid-keys.js package.json package-lock.json)
     ;;
   cloud-vault)
     SRC=server/cloud-vault
     DEST=/opt/airchat-cloud-vault
     UNIT=airchat-cloud-vault
     PORT=3010
-    FILES=(index.js body-parser.js sync-db.js reserved-usernames.js official-badge.js geoip.js seed-binding.js package.json package-lock.json tools)
+    FILES=(index.js body-parser.js storage-budget.js sync-db.js reserved-usernames.js official-badge.js geoip.js seed-binding.js package.json package-lock.json tools)
     ;;
   *) echo "Неизвестный сервис: $SVC" >&2; exit 2 ;;
 esac

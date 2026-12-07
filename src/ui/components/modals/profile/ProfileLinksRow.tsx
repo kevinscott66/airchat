@@ -20,7 +20,7 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, StyleSheet, Text, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { FontAwesome6, Ionicons } from '@expo/vector-icons';
 
 import { AppPressable } from '../../AppPressable';
 import { useColors } from '../../../ThemeContext';
@@ -38,10 +38,12 @@ export function ProfileLinksRow({
   links,
   peerPubB64,
   isSelf,
+  username,
 }: {
   links: ProfileLink[];
   peerPubB64: string;
   isSelf: boolean;
+  username?: string | null;
 }): React.ReactElement | null {
   const colors = useColors();
   /**
@@ -55,35 +57,46 @@ export function ProfileLinksRow({
    * делал.
    */
   const [checked, setChecked] = useState<Record<string, number | null | 'unread'>>({});
+  const [sources, setSources] = useState<Record<string, 'airchat' | undefined>>({});
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     setChecked({});
-    if (isSelf) return;
-    void (async () => {
+    setSources({});
+    const load = async (): Promise<void> => {
       const out: Record<string, number | null | 'unread'> = {};
-      for (const l of links) {
-        const read = await peerLinkVerifiedAtTry(peerPubB64, l);
-        out[l.p] = read === null ? 'unread' : read.at;
+      const expiries: number[] = [];
+      const verifiedSources: Record<string, 'airchat' | undefined> = {};
+      for (const link of links) {
+        if (isSelf && link.u && !link.a) { out[link.p] = Date.now(); continue; }
+        const read = await peerLinkVerifiedAtTry(peerPubB64, link, username);
+        out[link.p] = read === null ? 'unread' : read.at;
+        if (typeof read?.at === 'number') verifiedSources[link.p] = read.source;
+        if (read?.expiresAt && read.expiresAt > Date.now()) expiries.push(read.expiresAt);
       }
-      if (!cancelled) setChecked(out);
-    })().catch((e: unknown) => {
-      log.warn('peer_link_state_failed', { err: rawErrorText(e) });
-    });
-    return () => {
-      cancelled = true;
+      if (cancelled) return;
+      setChecked(out);
+      setSources(verifiedSources);
+      if (expiries.length) timer = setTimeout(() => {
+        setChecked({});
+        void load().catch((e: unknown) => { log.warn('peer_link_state_failed', { err: rawErrorText(e) }); });
+      }, Math.max(1, Math.min(...expiries) - Date.now()));
     };
-  }, [links, peerPubB64, isSelf]);
+    void load().catch((e: unknown) => { log.warn('peer_link_state_failed', { err: rawErrorText(e) }); });
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [links, peerPubB64, isSelf, username]);
 
   const runCheck = useCallback(
     async (link: ProfileLink) => {
       setBusy(link.p);
       try {
-        const res = await verifyPeerLink(peerPubB64, link);
+        const res = await verifyPeerLink(peerPubB64, link, username);
         if (res.ok) {
           setChecked((prev) => ({ ...prev, [link.p]: res.verifiedAt }));
-          showSuccess(`${PLATFORM_LABEL[link.p]} подтверждён: публикация принадлежит @${link.h}`);
+          setSources((prev) => ({ ...prev, [link.p]: res.source }));
+          showSuccess(res.source === 'airchat' ? 'Подтверждено администрацией AirChat' : `${PLATFORM_LABEL[link.p]} подтверждён: публикация принадлежит @${link.h}`);
         } else {
           showError(proofFailureText(res.reason, link.p));
         }
@@ -94,7 +107,7 @@ export function ProfileLinksRow({
         setBusy(null);
       }
     },
-    [peerPubB64]
+    [peerPubB64, username]
   );
 
   const onPress = useCallback(
@@ -104,7 +117,7 @@ export function ProfileLinksRow({
       const state = checked[link.p] ?? null;
       const unread = state === 'unread';
       const at = typeof state === 'number' ? state : null;
-      const verified = isSelf ? !!link.u : at !== null;
+      const verified = isSelf ? (!!link.u && !link.a) || at !== null : at !== null;
       const buttons: { text: string; style?: 'cancel'; onPress?: () => void }[] = [];
       if (url) {
         buttons.push({ text: `Открыть ${label}`, onPress: () => openExternal(url, 'profile_link') });
@@ -122,7 +135,9 @@ export function ProfileLinksRow({
       Alert.alert(
         `${label}: @${link.h}`,
         verified
-          ? isSelf
+          ? sources[link.p] === 'airchat'
+            ? 'Подтверждено администрацией AirChat. Это административное подтверждение ссылки, а не проверка со стороны X или GitHub.'
+            : isSelf
             ? 'Подтверждено вашей публикацией.'
             : `Вы проверили это ${dayMonthShortYear(at ?? 0)}: публикация по указанному адресу принадлежит @${link.h}, и подписана она ключом этого аккаунта.`
           : unread
@@ -134,7 +149,7 @@ export function ProfileLinksRow({
         buttons
       );
     },
-    [checked, isSelf, runCheck]
+    [checked, sources, isSelf, runCheck]
   );
 
   if (links.length === 0) return null;
@@ -145,7 +160,7 @@ export function ProfileLinksRow({
         const state = checked[l.p] ?? null;
         const unread = state === 'unread';
         const at = typeof state === 'number' ? state : null;
-        const verified = isSelf ? !!l.u : at !== null;
+        const verified = isSelf ? (!!l.u && !l.a) || at !== null : at !== null;
         return (
           <AppPressable
             key={l.p}
@@ -163,16 +178,12 @@ export function ProfileLinksRow({
               verified ? 'подтверждено' : unread ? 'состояние проверки неизвестно' : 'без подтверждения'
             }`}
           >
-            <Ionicons
-              name={l.p === 'x' ? 'logo-twitter' : 'logo-github'}
-              size={14}
-              color={colors.textSecondary}
-            />
+            {l.p === 'x' ? <FontAwesome6 name="x-twitter" size={14} color={colors.text} /> : <Ionicons name="logo-github" size={14} color={colors.textSecondary} />}
             <Text style={[styles.handle, { color: colors.text }]} numberOfLines={1}>
               @{l.h}
             </Text>
             {verified ? (
-              <Ionicons name="checkmark-circle" size={14} color={colors.success} />
+              <><Ionicons name="checkmark-circle" size={14} color={colors.success} />{sources[l.p] === 'airchat' ? <Text style={[styles.state, { color: colors.textSecondary }]}>AirChat</Text> : null}</>
             ) : (
               <Text style={[styles.state, { color: colors.textSecondary }]} numberOfLines={1}>
                 {busy === l.p

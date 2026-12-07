@@ -39,7 +39,7 @@ async function collect(
     const proof = await get(f.proof);
     if (proof === null) return 'unreadable';
     const rec = readLinkProofRecord(proof.text);
-    out.push({ p: f.p, h, u: rec ? normalizeProofUrl(f.p, rec.url) : null });
+    out.push({ p: f.p, h, u: rec && rec.source !== 'airchat' ? normalizeProofUrl(f.p, rec.url) : null, ...(rec?.source === 'airchat' && rec.attestation ? { a: rec.attestation } : {}) });
   }
   return out.length > 0 ? out : null;
 }

@@ -14,6 +14,7 @@ import {
   type ViewStyle,
   type TextStyle,
   type ImageStyle,
+  type ViewToken,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { CameraView, useCameraPermissions } from 'expo-camera';
@@ -32,6 +33,8 @@ import {
 } from '../../core/social/contacts';
 import { publicKeyToDidKey, didFromPubB64 } from '../../core/identity/did';
 import { getMessagingService } from '../../core/social/messaging';
+import { requestPeerProfile } from '../../core/social/profileSync';
+import { profileManager } from '../../core/identity/profileManager';
 import { BLOCK_CONFIRM_BODY, BLOCK_CONFIRM_TITLE, BLOCK_NOT_SAVED_OFF, BLOCK_NOT_SAVED_ON, rateLimiter } from '../../core/security/rateLimiter';
 import { SafeScreen } from '../components/SafeScreen';
 import { showError, showSuccess } from '../components/userFeedback';
@@ -87,7 +90,7 @@ function ContactRowImpl({ item, isBlocked, styles, colors, onPress, onMenu }: Co
           style={[styles.name, isBlocked ? { color: colors.textMuted, textDecorationLine: 'line-through' as const } : null]}
           numberOfLines={1}
         >
-          {item.displayName || 'Контакт'}
+          {item.displayName || 'Имя пока не получено'}
         </Text>
         <Text style={styles.sub} numberOfLines={1}>
           {isBlocked
@@ -356,12 +359,29 @@ function ContactsScreenImpl({ onOpenChatWithPeer, pair, myDid }: Props): React.R
    */
   const [contactsReadFailed, setContactsReadFailed] = useState(false);
 
+  const loadedContactsOwner = React.useRef<string | null>(null);
+  const visibleContactsOwner = React.useRef(myPubB64);
+  visibleContactsOwner.current = myPubB64;
+  const requestVisibleProfiles = useCallback(({ viewableItems }: { viewableItems: ViewToken<Contact>[] }) => {
+    const owner = visibleContactsOwner.current;
+    if (!owner || loadedContactsOwner.current !== owner || profileManager.getActiveIdentity()?.myPubB64 !== owner) return;
+    for (const { item, isViewable } of viewableItems) {
+      if (isViewable && !item.profileTs) {
+        void requestPeerProfile(item.peerPublicKey).catch(() => {
+          log.debug('contact_profile_request_deferred');
+        });
+      }
+    }
+  }, []);
+
   const load = useCallback(async () => {
+    if (!myPubB64 || profileManager.getActiveIdentity()?.myPubB64 !== myPubB64) return;
     // v4.32.622: сорванное чтение раньше приходило сюда пустым списком и
     // рисовалось как «Добавьте первый контакт» — то есть как пропавшая
     // записная книжка. Различаем «пусто» и «не прочиталось»: во втором случае
     // оставляем на экране то, что уже показано, и называем беду.
     const detailed = await listContactsReadDetailed();
+    if (profileManager.getActiveIdentity()?.myPubB64 !== myPubB64) return;
     const read = detailed?.contacts ?? null;
     if (!shouldApplyRows(read)) {
       setContactsReadFailed(true);
@@ -380,6 +400,7 @@ function ContactsScreenImpl({ onOpenChatWithPeer, pair, myDid }: Props): React.R
     // v4.32.31: «Сохранённые сообщения» (self-contact) не должны появляться в списке контактов —
     // только как закреп в списке чатов. Отфильтровываем запись с peerPublicKey === myPubB64.
     const filtered = myPubB64 ? read.filter((c) => c.peerPublicKey !== myPubB64) : read.slice();
+    loadedContactsOwner.current = myPubB64;
     setContacts(filtered);
     // v4.32.44: подгружаем блок-лист, чтобы отображать «заблокирован» в строке
     // и менять пункт контекст-меню между «Заблокировать» / «Разблокировать».
@@ -887,6 +908,7 @@ function ContactsScreenImpl({ onOpenChatWithPeer, pair, myDid }: Props): React.R
         ) : null}
         <FlatList
           data={contacts}
+          onViewableItemsChanged={requestVisibleProfiles}
           keyExtractor={contactKeyExtractor}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />}
           renderItem={renderContact}

@@ -61,6 +61,7 @@ export type PeekContact = {
   peerStatus?: string;
   /** Официальная галочка. Проверена при приёме конверта, здесь — только ответ. */
   verified?: boolean;
+  verifiedUntil?: number;
   /** v4.32.575: привязанные учётные записи — как приехали в конверте. */
   links?: ProfileLink[] | null;
 };
@@ -81,6 +82,7 @@ export type PeekOwn = {
   pronouns?: string | null;
   status?: string | null;
   verified?: boolean;
+  verifiedUntil?: number;
   /** v4.32.575: свои привязки — из своих же полей профиля. */
   links?: ProfileLink[] | null;
 };
@@ -113,6 +115,7 @@ export type PeekIdentity = {
   status: string | null;
   /** Показывать ли официальную галочку. */
   verified: boolean;
+  verifiedUntil?: number;
   /**
    * Привязанные учётные записи. Пустой массив — показывать нечего.
    *
@@ -210,6 +213,7 @@ export function peekIdentity(input: {
     pronouns: (own?.pronouns || contact?.pronouns || '').trim() || null,
     status: (own?.status || contact?.peerStatus || '').trim() || null,
     verified: isSelf ? !!own?.verified : contact?.verified === true,
+    verifiedUntil: isSelf ? own?.verifiedUntil : contact?.verifiedUntil,
     links: (isSelf ? own?.links : contact?.links) ?? [],
   };
 }

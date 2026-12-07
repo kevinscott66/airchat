@@ -76,6 +76,18 @@ describe('значения из .env не встречаются в отслеж
   // значения из собственного .env разработчика и ищем каждое в индексе git.
   // Список сам растёт вместе с .env, и следующий секрет будет прикрыт без
   // правки этого файла.
+  // The vault origin is a public API endpoint shipped in the web client.
+  // This exception is deliberately limited to a bare origin: credentials,
+  // query tokens and document/profile URLs must still be caught.
+  const publicApiOrigin = (key: string, value: string): boolean => {
+    if (key !== 'EXPO_PUBLIC_CLOUD_VAULT_URL') return false;
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && !url.username && !url.password &&
+        url.pathname === '/' && !url.search && !url.hash;
+    } catch { return false; }
+  };
+
   const envValues = (): string[] => {
     let raw = '';
     try {
@@ -88,11 +100,21 @@ describe('значения из .env не встречаются в отслеж
       .split('\n')
       .map((l) => l.trim())
       .filter((l) => l && !l.startsWith('#') && l.includes('='))
-      .map((l) => l.slice(l.indexOf('=') + 1).trim().replace(/^["']|["']$/g, ''))
+      .map((l) => ({ key: l.slice(0, l.indexOf('=')).trim(), value: l.slice(l.indexOf('=') + 1).trim().replace(/^["']|["']$/g, '') }))
+      .filter(({ key, value }) => !publicApiOrigin(key, value))
+      .map(({ value }) => value)
       // Короткие значения (`false`, `1`, пустое) секретами не бывают, зато
       // совпадают повсюду и превратили бы проверку в шум.
       .filter((v) => v.length >= 12);
   };
+
+  it('исключение публичного API не пропускает пароль, токен или ссылку на документ', () => {
+    expect(publicApiOrigin('EXPO_PUBLIC_CLOUD_VAULT_URL', 'https://vault.example')).toBe(true);
+    expect(publicApiOrigin('EXPO_PUBLIC_CLOUD_VAULT_URL', 'https://user:password@vault.example')).toBe(false);
+    expect(publicApiOrigin('EXPO_PUBLIC_CLOUD_VAULT_URL', 'https://vault.example/?token=private')).toBe(false);
+    expect(publicApiOrigin('EXPO_PUBLIC_OPENFLUX_DOC_URL', 'https://docs.example')).toBe(false);
+    expect(publicApiOrigin('EXPO_PUBLIC_CLOUD_VAULT_URL', 'https://vault.example/private-document')).toBe(false);
+  });
 
   /** Файлы в индексе git, содержащие строку. Пусто — не нашлось. */
   const trackedFilesContaining = (needle: string): string[] => {

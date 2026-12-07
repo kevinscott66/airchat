@@ -30,6 +30,8 @@ export type ProfileLink = {
   h: string;
   /** Адрес публикации с доказательством. null — имя только заявлено. */
   u: string | null;
+  /** Optional signed AirChat administrative attestation; verified against the sender. */
+  a?: string;
 };
 
 /** По одной записи на площадку — больше в конверте взяться неоткуда. */
@@ -47,7 +49,8 @@ function readOne(v: unknown): ProfileLink | null {
   // Негодный адрес не отменяет имени: имя останется заявленным. Отбросить
   // запись целиком значило бы наказать за испорченную ссылку тем, что имя
   // исчезнет вовсе.
-  return { p, h, u: normalizeProofUrl(p, o.u) };
+  const a = typeof o.a === 'string' && o.a.length > 0 && o.a.length <= 1024 ? o.a : undefined;
+  return { p, h, u: normalizeProofUrl(p, o.u), ...(a ? { a } : {}) };
 }
 
 /**
@@ -84,5 +87,5 @@ export function findProfileLink(links: ProfileLink[] | null | undefined, p: Link
  */
 export function profileLinksKey(links: ProfileLink[] | null | undefined): string {
   if (!links || links.length === 0) return '';
-  return links.map((l) => `${l.p}:${l.h}:${l.u ?? ''}`).join(',');
+  return links.map((l) => `${l.p}:${l.h}:${l.u ?? ''}${l.a ? `:${l.a}` : ''}`).join(',');
 }

@@ -8,7 +8,7 @@ import {
   Dimensions,
   Platform,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { AirChatMark } from '../components/AirChatMark';
 import { useColors } from '../ThemeContext';
 // `colors` остаётся только StyleSheet fallback для первого кадра: без темы
 // здесь нужен безопасный базовый стиль. Все видимые значения ниже
@@ -101,7 +101,7 @@ export function LoadingScreen({
     >
       <View style={styles.content}>
         <Animated.View style={[styles.iconWrap, { transform: [{ rotate: spin }] }]}>
-          <Ionicons name="chatbubbles" size={76} color={themeColors.accent} />
+          <AirChatMark size={76} />
         </Animated.View>
 
         <Text style={[styles.title, { color: themeColors.accent }]} accessibilityRole="header">

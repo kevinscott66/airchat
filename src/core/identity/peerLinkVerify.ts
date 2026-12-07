@@ -31,6 +31,8 @@
  * Выходило хуже, чем до v4.32.573: тогда чужое имя было просто словами, а
  * стало словами с зелёной галочкой.
  */
+import { readServerSocialAttestation } from './verification';
+import { didFromPubB64 } from './did';
 import { scopedKvSet, scopedKvTryGet } from '../storage/profileScopedKv';
 import { checkLinkProof } from './linkProofCheck';
 import { encodeLinkProofRecord, readLinkProofRecord, sameHandle, type ProofFailure } from './linkProof';
@@ -79,8 +81,14 @@ export async function peerLinkVerifiedAt(
  */
 export async function peerLinkVerifiedAtTry(
   peerPubB64: string,
-  link: ProfileLink
-): Promise<{ at: number | null } | null> {
+  link: ProfileLink,
+  username?: string | null,
+): Promise<{ at: number | null; expiresAt?: number; source?: 'airchat' } | null> {
+  if (link.a) {
+    const did = didFromPubB64(peerPubB64);
+    const claim = did ? await readServerSocialAttestation(link.a, did, username, link.p, link.h) : null;
+    if (claim) return { at: claim.issuedAt, expiresAt: claim.expiresAt, source: 'airchat' };
+  }
   // Адреса публикации нет вовсе — это полноценный ответ, и база тут не нужна.
   if (!link.u) return { at: null };
   const read = await scopedKvTryGet(key(peerPubB64, link.p));
@@ -94,7 +102,7 @@ export async function peerLinkVerifiedAtTry(
   return { at: rec.verifiedAt };
 }
 
-export type PeerLinkResult = { ok: true; verifiedAt: number } | { ok: false; reason: ProofFailure };
+export type PeerLinkResult = { ok: true; verifiedAt: number; source?: 'airchat' } | { ok: false; reason: ProofFailure };
 
 /**
  * Сходить к площадке и запомнить ответ.
@@ -106,8 +114,14 @@ export type PeerLinkResult = { ok: true; verifiedAt: number } | { ok: false; rea
  */
 export async function verifyPeerLink(
   peerPubB64: string,
-  link: ProfileLink
+  link: ProfileLink,
+  username?: string | null,
 ): Promise<PeerLinkResult> {
+  if (link.a) {
+    const did = didFromPubB64(peerPubB64);
+    const claim = did ? await readServerSocialAttestation(link.a, did, username, link.p, link.h) : null;
+    if (claim) return { ok: true, verifiedAt: claim.issuedAt, source: 'airchat' };
+  }
   if (!link.u) return { ok: false, reason: 'no_token' };
   const res = await checkLinkProof(link.u, {
     platform: link.p,

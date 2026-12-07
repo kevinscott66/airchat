@@ -65,6 +65,8 @@ export async function ownBadgeGrantTryFor(pid: number): Promise<{ grant: string 
  * null — бумаги нет, она чужая или подписана не тем ключом.
  */
 export async function ownBadgeClaimFor(pid: number): Promise<VerificationClaim | null> {
+  const { refreshOwnServerVerification } = await import('./serverVerification');
+  try { await refreshOwnServerVerification(pid); } catch { /* optional service cannot hide a retained valid grant */ }
   return await readGrant(await ownBadgeGrantFor(pid), didForProfile(pid));
 }
 

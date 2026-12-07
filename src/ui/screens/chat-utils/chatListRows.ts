@@ -17,6 +17,7 @@ export type RowContact = {
   displayName: string;
   avatarCid?: string;
   verified?: 'official';
+  verifiedUntil?: number;
 };
 
 export type ChatListRow = ConversationRow & {
@@ -29,6 +30,7 @@ export type ChatListRow = ConversationRow & {
    * рядом с настоящими, и отличить их до открытия переписки больше нечем.
    */
   verified?: 'official';
+  verifiedUntil?: number;
   /**
    * v4.32.1002: строка заведена контакту, у которого переписки нет ни одной.
    * Переписки за ней не стоит — ни открытой, ни архивной, ни пустой: в базе
@@ -73,6 +75,7 @@ export function buildChatListRows(input: BuildChatListRowsInput): ChatListRow[] 
     displayName: byPub.get(c.contactPubB64)?.displayName || input.shortIdentity(c.contactPubB64),
     avatarCid: byPub.get(c.contactPubB64)?.avatarCid,
     verified: byPub.get(c.contactPubB64)?.verified,
+    verifiedUntil: byPub.get(c.contactPubB64)?.verifiedUntil,
   }));
 
   // Пустую строку заводим только контакту, у которого переписки нет НИ ОДНОЙ —
@@ -102,6 +105,7 @@ export function buildChatListRows(input: BuildChatListRowsInput): ChatListRow[] 
       displayName: ct.displayName,
       avatarCid: ct.avatarCid,
       verified: ct.verified,
+      verifiedUntil: ct.verifiedUntil,
       contactOnly: true,
     });
   }

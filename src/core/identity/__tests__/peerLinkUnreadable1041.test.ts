@@ -110,8 +110,8 @@ describe('отметка проверки исходом', () => {
 describe('форма исходников', () => {
   it('карточка спрашивает исходом и держит третий ответ отдельно', () => {
     const r = ROW();
-    expect(r).toContain('const read = await peerLinkVerifiedAtTry(peerPubB64, l);');
-    expect(r).toContain("out[l.p] = read === null ? 'unread' : read.at;");
+    expect(r).toContain('const read = await peerLinkVerifiedAtTry(peerPubB64, link, username);');
+    expect(r).toContain("out[link.p] = read === null ? 'unread' : read.at;");
     // Собирающей формы в карточке не осталось: с ней третий ответ негде взять.
     expect(r).not.toContain('peerLinkVerifiedAt(peerPubB64');
   });

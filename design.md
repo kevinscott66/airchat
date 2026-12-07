@@ -1110,6 +1110,9 @@ not is exactly the failure this section exists to prevent.
 
 ## 23. The mark, redrawn - 4.32.593
 
+Historical specification: the graphic symbol in this section is superseded by
+section 25. The handwritten app lettering remains unchanged.
+
 Request, verbatim: "с логотипом не сходится, не подходит / либо сам лого
 поменять". Two sections are superseded here: 20.2 (the geometry), 20.4 (how
 the raster is produced), and the scale table in 20.3.
@@ -1192,3 +1195,51 @@ they are not defensible for two contours of twenty-odd curves, and the failure
 mode is silent — a PNG that drifts from the vector looks fine until it is next
 to it. The environment still has no `rsvg-convert`, `inkscape`, `cairosvg` or
 `sharp`; that part of 20.4 is unchanged.
+
+## 24. Profile card density
+
+The user profile card keeps the photo, identity, biography and primary actions
+visible first. Secondary actions, ID/QR/share and conversation details (including
+the security fingerprint, notes and export) live under the accessible
+«Подробнее» disclosure. Changed or unchecked identity warnings remain visible
+above that disclosure. The cover behind the avatar uses the selected conversation
+wallpaper, or the current theme background when none is selected. Content
+sections are grouped into three text tabs: «Публикации», «Вложения» and
+«Избранное». Only the active family's child sections are shown. The header uses
+an 80px portrait overlapping the conversation cover; message/edit is the single
+filled primary action, with call and More as compact labelled icon controls.
+Quiet typography, spacing and dividers replace a grid of equally weighted pills. A fixed 44×44 close target remains reachable while
+the card body scrolls in short windows. These presentation changes share the
+same component across web, iOS and Android and do not change privacy settings.
+
+## 25. Key identity — 2026-12-07
+
+The owner selected the minimal key from the Higgsfield glass-icon explorations and
+then authorized replacing the brand-name lettering to suit it. This supersedes the
+rejected conversation-loop direction and the earlier preserve-brand-font constraint.
+The product remains AirChat. Ordinary interface typography remains unchanged.
+
+`AirChatLockup` combines the shared key with Manrope SemiBold600 word outlines,
+optically spaced with the mark slightly taller than the lettering. The word uses
+the theme's primary text colour; the key follows the theme/accent. No font-loading
+phase is added. The handwritten `AirChatSignature` remains the screenshot autograph
+in `IslandStamp`, exactly as requested; it is separate from the primary wordmark.
+
+Application/Safari launcher artwork uses a static glass tile; compact interface,
+favicon, monochrome and notification surfaces use the flat key for clarity.
+Adaptive/PWA framing preserves the guaranteed mask-safe central area. Platform
+configuration keeps existing asset paths. See [asset regeneration](assets/logo/README.md).
+
+
+## 26. Call preparation — 2026-12-07
+
+Call preparation uses a compact GlassSurface sheet in the current app theme,
+with the peer identity, small labelled microphone/camera controls and one primary
+join action. Camera preview appears only after explicit camera activation;
+voice calls and camera-OFF states do not reserve an empty video rectangle.
+On phones the sheet sits at the bottom, while desktop windows center it within
+a limited width. Its body scrolls in short windows; close and join stay reachable.
+Active-call controls use small circular icon surfaces and short visible captions,
+while accessibility labels still name the precise action. Capture consent,
+selected-device handling and call signaling remain behavioral concerns described
+in [call media](docs/call-media.md).

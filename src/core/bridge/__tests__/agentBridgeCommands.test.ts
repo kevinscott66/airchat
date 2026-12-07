@@ -20,6 +20,9 @@ const mockStop = jest.fn(async () => true);
 jest.mock('../../vpn/openFluxController', () => ({
   getOpenFluxRunning: jest.fn(async () => mockRunning),
   getOpenFluxSocksAddr: jest.fn(async () => (mockRunning ? '127.0.0.1:10808' : null)),
+  openFluxProfile: (cfg: import('../../config').AppConfig) => cfg.openflux?.transport === 'official'
+    ? require('../../vpn/openFluxProfiles').selectedOpenFluxProfile(cfg.openflux)
+    : (cfg.openflux?.docUrl ?? '').trim(),
   retryOpenFlux: (c: unknown) => mockRetry(c),
   stopOpenFlux: () => mockStop(),
 }));
@@ -270,5 +273,52 @@ describe('мост: отказ вместо молчания', () => {
     expect(parseCommand([{ cmd: 'whoami' }])).toBeNull();
     expect(parseCommand({ cmd: 123 })).toBeNull();
     expect(parseCommand({ cmd: 'whoami' })).toEqual({ cmd: 'whoami', arg: undefined });
+  });
+});
+
+
+describe('секреты профилей резервных каналов', () => {
+  it('config.get скрывает ключи обоих форматов и не изменяет сохранённые профили', async () => {
+    mockConfig = { openflux: { enabled: true, profileJSON: 'private-node-secret', additionalProfiles: { max: 'private-max-secret', boards: 'private-boards-secret' }, selectedProfile: 'legacy' } };
+    const before = JSON.stringify(mockConfig);
+    const reply = await runBridgeCommand({ cmd: 'config.get' });
+    expect(reply.ok).toBe(true);
+    for (const secret of ['private-node-secret', 'private-max-secret', 'private-boards-secret']) expect(JSON.stringify(reply)).not.toContain(secret);
+    expect(JSON.stringify(mockConfig)).toBe(before);
+  });
+  it.each(['profileJSON', 'additionalProfiles'])('config.set не обходит защиту ключей через %s', async (field) => {
+    const before = JSON.stringify(mockConfig);
+    const value = field === 'profileJSON' ? 'foreign-node-secret' : { max: 'foreign-node-secret' };
+    const reply = await runBridgeCommand({ cmd: 'config.set', arg: { openflux: { [field]: value } } });
+    expect(reply.ok).toBe(false);
+    if (!reply.ok) expect(reply.error).toBe('field_not_allowed');
+    expect(mockRestart).not.toHaveBeenCalled();
+    expect(JSON.stringify(mockConfig)).toBe(before);
+  });
+});
+
+
+describe('мост использует выбранный профиль без документа Яндекса', () => {
+  it.each(['legacy', 'max'])('status видит работающий профиль %s с пустым docUrl', async (slot) => {
+    mockRunning = true;
+    mockConfig = { openflux: { enabled: true, transport: 'official', docUrl: '', selectedProfile: slot, profileJSON: 'legacy-profile', additionalProfiles: { max: 'max-profile' } } };
+    const reply = await runBridgeCommand({ cmd: 'openflux.status' });
+    expect(reply.ok).toBe(true);
+    if (reply.ok) expect(reply.result).toEqual({ state: 'on', socks: '127.0.0.1:10808' });
+  });
+  it('enable принимает выбранный официальный профиль без docUrl', async () => {
+    mockRetry.mockResolvedValueOnce('on');
+    mockConfig = { openflux: { enabled: false, transport: 'official', docUrl: '', selectedProfile: 'max', additionalProfiles: { max: 'max-profile' } } };
+    const reply = await runBridgeCommand({ cmd: 'openflux.enable' });
+    expect(reply.ok).toBe(true);
+    expect(mockRetry).toHaveBeenCalledTimes(1);
+  });
+  it('пустой выбранный резерв не подменяется прежним профилем или документом', async () => {
+    mockConfig = { openflux: { enabled: false, transport: 'official', docUrl: 'https://example.invalid/legacy', selectedProfile: 'max', profileJSON: 'legacy-profile' } };
+    const state = await runBridgeCommand({ cmd: 'openflux.status' });
+    if (state.ok) expect(state.result).toEqual({ state: 'unconfigured', socks: null });
+    const enabled = await runBridgeCommand({ cmd: 'openflux.enable' });
+    expect(enabled.ok).toBe(false);
+    expect(mockRetry).not.toHaveBeenCalled();
   });
 });

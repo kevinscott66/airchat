@@ -31,7 +31,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { AirChatMark } from './AirChatMark';
 import { radius } from '../theme';
 
 const { width: W } = Dimensions.get('window');
@@ -209,7 +209,7 @@ export const SplashOverlay = forwardRef<SplashOverlayRef, SplashOverlayProps>(
             />
             <View style={[styles.ring, styles.ring1]} />
             <View style={styles.iconCircle}>
-              <Ionicons name="chatbubbles" size={ICON_SIZE} color={ACCENT} />
+              <AirChatMark size={ICON_SIZE} from={ACCENT} to={PRIMARY} />
             </View>
           </Animated.View>
 

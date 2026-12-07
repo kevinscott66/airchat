@@ -253,7 +253,40 @@ class ProfileManager {
     }
     this.invalidateProfileCache();
     this.initialized = true;
+    await this.restoreCreationDatesFromStorage();
     log.debug('profile_manager_step', { step: 'done' });
+  }
+
+  /** Restore account age from authenticated synced metadata, preserving the earliest date. */
+  async restoreCreationDate(profileId: number, createdAt: number): Promise<boolean> {
+    await this.init();
+    if (this.snapshotIncomplete) return false;
+    const row = this.rowById(profileId);
+    if (!row || !Number.isSafeInteger(createdAt) || createdAt <= 0 || createdAt > Date.now()) return false;
+    if (createdAt >= row.createdAt) return true;
+    const previous = row.createdAt;
+    row.createdAt = createdAt;
+    try {
+      await this.persistState();
+    } catch (error) {
+      row.createdAt = previous;
+      throw error;
+    }
+    return true;
+  }
+
+  private async restoreCreationDatesFromStorage(): Promise<void> {
+    if (!this.state) return;
+    try {
+      const { kvGetSecret } = await import('../storage/local');
+      for (const row of this.state.profiles) {
+        const raw = await kvGetSecret(`p${row.id}:account_created_at`);
+        if (raw !== null) await this.restoreCreationDate(row.id, Number(raw));
+      }
+    } catch {
+      // Account keys remain usable when optional date metadata cannot be read.
+      log.warn('profile_creation_date_unavailable');
+    }
   }
 
   /** После первого создания кошелька (онбординг) — зафиксировать один профиль. */

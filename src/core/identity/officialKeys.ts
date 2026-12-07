@@ -20,6 +20,9 @@
  * ключ дописывается в начало, старый уезжает из списка следующей версией —
  * когда все выданные под него бумаги перевыпущены.
  */
+export const SERVER_OFFICIAL_VERIFIER_KEY = 'MBJPyBGmWyCMHL8RkNk/Wmi3UgzDmqz3ZcLLUfwGwXw=';
+
 export const OFFICIAL_VERIFIER_KEYS: readonly string[] = [
+  SERVER_OFFICIAL_VERIFIER_KEY,
   'mhew8W95ET6owjdkGJFFtcDUu9JZNk11gJYpeTOopDM=',
 ];

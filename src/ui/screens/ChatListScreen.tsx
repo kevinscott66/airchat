@@ -90,7 +90,7 @@ import { GlassSurface } from '../components/GlassSurface';
 import { useIpfsGateway, useResolvedMediaUrl } from './chat-components/useResolvedMediaUrls';
 import { usePresence } from '../hooks/usePresence';
 import NetInfo from '@react-native-community/netinfo';
-import { initiateCall } from '../../core/social/callService';
+import { prepareOutgoingCall as initiateCall } from '../callPreparation';
 import { callStartText } from '../callStartText';
 import { contactLabel, nameInitial } from '../../core/social/contactLabel';
 import { avatarShape, badgeDigit, contrastingInk, elevation, font, identityAvatar, inkOn, radius, scrim, spacing } from '../theme';
@@ -347,7 +347,7 @@ function ConvRowImpl({
               {item.displayName}
             </Text>
             {item.verified === 'official' ? (
-              <VerifiedMark size={14} label="Официальный аккаунт" />
+              <VerifiedMark size={14} expiresAt={item.verifiedUntil} label="Официальный аккаунт" />
             ) : null}
           </View>
           <View style={rowStyles.timeRow}>

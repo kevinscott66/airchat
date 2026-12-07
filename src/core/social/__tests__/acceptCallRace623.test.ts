@@ -43,9 +43,9 @@ it('ПРОВЕРКА НЕ ПУСТАЯ: та же проверка стоит и
   const from = SRC.indexOf('await pc.setRemoteDescription(new wrtc.RTCSessionDescription');
   expect(from).toBeGreaterThan(0);
   const body = SRC.slice(from, SRC.indexOf('pendingOffer = null;', from));
-  // setRemoteDescription, flushPendingIce, createAnswer, setLocalDescription,
+  // setRemoteDescription, configureMediaSenders, flushPendingIce, createAnswer, setLocalDescription,
   // sealCallEnvelope — по проверке после каждого.
-  expect(body.split(GUARD).length - 1).toBe(5);
+  expect(body.split(GUARD).length - 1).toBe(6);
 });
 
 it('сгоревший номер звонка возвращается, если ответить «занято» не вышло', () => {

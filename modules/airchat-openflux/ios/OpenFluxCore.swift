@@ -32,7 +32,7 @@ enum OpenFluxCore {
   ) -> String? {
     // maxToken/maxUID нужны транспорту Max; у нас документ Яндекса, который
     // авторизуется самой ссылкой, — туда уходят пустые строки.
-    let args = [transport, docURL, "", "", socksAddr, dns, FluxSessionStore.load(document: docURL) ?? ""]
+    let args = [transport, docURL, "", "", socksAddr, dns, transport == "yandex" ? (FluxSessionStore.load(document: docURL) ?? "") : ""]
     let c = args.map { strdup($0) }
     defer { c.forEach { free($0) } }
 

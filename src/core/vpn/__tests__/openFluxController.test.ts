@@ -24,6 +24,7 @@ jest.mock('../../logger', () => ({
 jest.mock('airchat-openflux', () => ({
   __esModule: true,
   default: {
+    verifyHTTPS: jest.fn(),
     isSupported: jest.fn(),
     start: jest.fn(),
     stop: jest.fn(),
@@ -36,6 +37,7 @@ import { Platform } from 'react-native';
 import AirChatOpenFlux from 'airchat-openflux';
 import type { AppConfig } from '../../config';
 import {
+  applyOpenFluxProfile,
   enableOpenFluxTunnelStats,
   getOpenFluxHttpLayerActive,
   getOpenFluxTunnelStats,
@@ -46,6 +48,7 @@ import {
 } from '../openFluxController';
 
 const mockNative = AirChatOpenFlux as unknown as {
+  verifyHTTPS: jest.Mock;
   authorizeSession?: jest.Mock;
   isSupported: jest.Mock;
   start: jest.Mock;
@@ -81,6 +84,7 @@ beforeEach(() => {
   delete mockNative.authorizeSession;
   jest.clearAllMocks();
   (Platform as { OS: string }).OS = 'android';
+  mockNative.verifyHTTPS.mockResolvedValue(true);
   mockNative.isSupported.mockResolvedValue(true);
   mockNative.start.mockResolvedValue('127.0.0.1:41080');
   mockNative.stop.mockResolvedValue(undefined);
@@ -467,5 +471,71 @@ describe('serialized lifecycle', () => {
     mockNative.isRunning.mockResolvedValueOnce(false);
     await expect(retryOpenFlux(cfg())).resolves.toBe('on');
     expect(mockNative.start).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe('official node profiles', () => {
+  it('passes the profile to the native core without requiring a legacy document or Yandex login', async () => {
+    mockNative.authorizeSession = jest.fn();
+    const profileJSON = JSON.stringify({ negotiate: true, transports: [{ type: 'direct', dial: '127.0.0.1:18445' }], secret: 'synthetic-test-key' });
+    const configuration = cfg({ transport: 'official', profileJSON, docUrl: '' });
+    expect(openFluxConfigured(configuration)).toBe(true);
+    expect(await retryOpenFlux(configuration, { renew: true })).toBe('on');
+    expect(mockNative.start).toHaveBeenCalledWith(expect.objectContaining({ transport: 'official', docUrl: profileJSON }));
+    expect(mockNative.authorizeSession).not.toHaveBeenCalled();
+  });
+  it('does not silently use the legacy document when the official profile is absent', () => {
+    expect(openFluxConfigured(cfg({ transport: 'official', profileJSON: '' }))).toBe(false);
+  });
+});
+
+describe('profile admission before persistence', () => {
+  const candidate = () => cfg({ transport: 'official', profileJSON: 'openflux://synthetic' });
+  it('does not disturb a running channel for an invalid candidate', async () => {
+    await maybeStartOpenFlux(cfg());
+    mockNative.stop.mockClear();
+    const commit = jest.fn();
+    await expect(applyOpenFluxProfile(cfg(), cfg({ transport: 'official', profileJSON: '' }), commit)).rejects.toThrow();
+    expect(mockNative.stop).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+  });
+  it('does not restore an older profile over a newer request during rollback', async () => {
+    let releaseStop!: () => void;
+    let rollbackBegan!: () => void;
+    const stopping = new Promise<void>((resolve) => { releaseStop = resolve; });
+    const began = new Promise<void>((resolve) => { rollbackBegan = resolve; });
+    // Admission's first stop succeeds. The rollback stop stays in flight.
+    mockNative.stop.mockResolvedValueOnce(undefined).mockImplementationOnce(() => { rollbackBegan(); return stopping; });
+    const admission = applyOpenFluxProfile(cfg(), candidate(), async () => { throw new Error('write refused'); });
+    const refused = expect(admission).rejects.toThrow('write refused');
+    await began;
+    const newer = maybeStartOpenFlux(cfg({ transport: 'official', profileJSON: 'openflux://newer' }));
+    releaseStop();
+    await refused;
+    expect(await newer).toBe('on');
+    expect(mockNative.start).toHaveBeenLastCalledWith(expect.objectContaining({ docUrl: 'openflux://newer' }));
+    expect(mockNative.start).toHaveBeenCalledTimes(2);
+  });
+  it('checks HTTPS before committing the new selection', async () => {
+    const commit = jest.fn(async () => { expect(mockNative.verifyHTTPS).toHaveBeenCalled(); });
+    expect(await applyOpenFluxProfile(cfg(), candidate(), commit)).toBe('on');
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
+  it('keeps persisted settings and restores legacy after failed HTTPS', async () => {
+    mockNative.verifyHTTPS.mockResolvedValue(false); const commit = jest.fn();
+    await expect(applyOpenFluxProfile(cfg(), candidate(), commit)).rejects.toThrow();
+    expect(commit).not.toHaveBeenCalled();
+    expect(mockNative.start).toHaveBeenLastCalledWith(expect.objectContaining({ transport: 'yandex' }));
+  });
+  it('restores legacy if persistence fails', async () => {
+    await expect(applyOpenFluxProfile(cfg(), candidate(), async () => { throw new Error('write refused'); })).rejects.toThrow('write refused');
+    expect(mockNative.start).toHaveBeenLastCalledWith(expect.objectContaining({ transport: 'yandex' }));
+  });
+  it('does not re-enable a channel disabled during the HTTPS check', async () => {
+    mockNative.verifyHTTPS.mockImplementationOnce(async () => { await stopOpenFlux(); return true; });
+    const commit = jest.fn();
+    await expect(applyOpenFluxProfile(cfg(), candidate(), commit)).rejects.toThrow();
+    expect(commit).not.toHaveBeenCalled();expect(mockNative.start).toHaveBeenCalledTimes(1);
   });
 });
