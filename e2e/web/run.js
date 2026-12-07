@@ -53,7 +53,7 @@ function findChrome() {
   return candidates.find((p) => fs.existsSync(p));
 }
 
-function serve(root) {
+function serve(root, port = 0) {
   const server = http.createServer((req, res) => {
     const urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     let file = path.join(root, urlPath);
@@ -67,7 +67,10 @@ function serve(root) {
     res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
     fs.createReadStream(file).pipe(res);
   });
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {server.off('error', reject); resolve(server);});
+  });
 }
 
 function ownedTemporaryDirectory(prefix) {
@@ -107,9 +110,18 @@ async function stopOwnedProcess(proc) {
   if (proc.exitCode === null && proc.signalCode === null) throw new Error(`Owned process did not exit: ${proc.pid}`);
 }
 
-async function launchChrome(chromePath, extraArgs = []) {
+async function launchChrome(chromePath, extraArgs = [], existingOwnedProfile) {
   if (!chromePath) throw new Error('Chrome not found (set CHROME_PATH)');
-  const profile = ownedTemporaryDirectory('airchat-e2e-');
+  const profile = existingOwnedProfile ? path.resolve(existingOwnedProfile) : ownedTemporaryDirectory('airchat-e2e-');
+  if (existingOwnedProfile) {
+    const markerPath = path.join(profile, '.airchat-e2e-owner.json');
+    const marker = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+    if (marker.prefix !== 'airchat-e2e-' || !path.basename(profile).startsWith(marker.prefix)) throw Error('Refusing to reuse an unowned browser profile');
+    let previousOwnerAlive = false;
+    try {process.kill(marker.pid, 0); previousOwnerAlive = true;} catch (error) {if (error.code !== 'ESRCH') throw error;}
+    if (previousOwnerAlive && marker.pid !== process.pid) throw Error('The previous browser profile owner is still running');
+    fs.writeFileSync(markerPath, JSON.stringify({...marker, pid: process.pid}), {mode: 0o600});
+  }
   const proc = spawn(chromePath, [
     '--headless=new',
     '--remote-debugging-port=0',
@@ -148,6 +160,7 @@ async function launchChrome(chromePath, extraArgs = []) {
       await stopOwnedProcess(proc);
       const trashed = trashOwnedTemporaryDirectory(profile);
       console.log(`Owned Chrome exited: ${proc.pid}; profile ${trashed ? `moved to Trash: ${trashed}` : `retained: ${profile}`}`);
+      return trashed;
     },
   };
 }

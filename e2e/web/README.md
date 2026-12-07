@@ -78,6 +78,44 @@ by the scoped browser configuration; production network/security settings were
 unchanged. This is a local Chrome fake-device result, not evidence of native
 capture, real acoustic quality, multi-camera hardware or external network traversal.
 
+## Physical Android browser companion
+
+`android-companion.js <fresh-export> <task-evidence-directory>` keeps one owned
+Chrome profile and a loopback static server alive for a coordinated physical
+Android test. This mode uses real configured AirChat services and requires the
+owner's authorization to create a synthetic production test account/contact.
+It preserves normal TLS, DNS and configured ICE/STUN; no fixture URL rewriting,
+host-only ICE, certificate bypass or mDNS-disable flags are applied. HTTP is
+restricted to the local export and configured vault/signaling/ntfy origins;
+WebSocket origins are similarly restricted.
+
+The account is created through onboarding. Its public contact is copied through
+the UI to `public-contact.txt`; account storage, recovery words and private keys
+are never read. Set `AIRCHAT_TEST_ANDROID_CONTACT` to the authorized Android peer's
+public contact link. Contact addition uses the UI after the companion is ready.
+
+The owned PTY accepts JSON lines with predefined actions only: `status`,
+`contact`, `press` with a known call control label, `snapshot`/`screenshot` with a
+simple artifact name, and `stop`. There is no HTTP command server or arbitrary
+evaluation command. `resources.json` records exact owned PIDs, profile, origin
+and setup stage. The process remains running until the coordinated test ends.
+
+On stop, Chrome exits and its profile moves to Trash. `--resume` restores the
+exact owned profile receipt and the same loopback origin, then verifies that its
+UI-copied public contact is unchanged. This resumes the existing test identity
+without exporting private account material or creating a duplicate account.
+An older receipt can be supplied through `AIRCHAT_COMPANION_RESUME_PROFILE`; the
+marker/owner/path must match. Trash is never enumerated or emptied.
+
+The companion was exercised on actual rendered UI version4.32.1103, including
+same-identity/profile/origin resumption, compact prejoin screenshots at the three
+viewport sizes above, default OFF controls and browser-local preview cancellation.
+Its controlled real Browser→Android voice attempt completed signed SDP negotiation
+but not ICE/media: host candidates were exchanged, no srflx/relay or RTP arrived,
+and the browser eventually closed its connection. Android stayed alive through
+the observed MicON hangup. The exact Android prejoin MicON→Join sequence was not
+proven in that attempt, so native connected-media acceptance remains incomplete.
+
 ## Public-site manual acceptance, 24 October 2026
 
 The published website reported version 4.32.1001 in both Safari and the Codex
