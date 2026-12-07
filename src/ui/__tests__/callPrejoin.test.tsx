@@ -1,4 +1,5 @@
 import React from 'react';
+import { Platform } from 'react-native';
 import { render, unmount, getByRole, press, act, flush, queryAllByRole } from './support/renderA11y';
 import type { CallMediaStream } from '../../core/social/callService';
 const mockAcquire = jest.fn();
@@ -26,6 +27,17 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockAcquire.mockImplementation(async (preferences) => stream(preferences.audio, preferences.video, preferences.videoDeviceId));
   mockList.mockResolvedValue([{ deviceId: 'front', label: 'Front' }]);
+});
+it('exposes actual switch state to the web accessibility tree', async () => {
+  const originalOS = Platform.OS;
+  Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+  const tree = await render(<CallPrejoin name="Peer" isVideo onJoin={jest.fn()} onCancel={jest.fn()} />);
+  try {
+    expect(getByRole(tree.root, 'switch', { name: 'Микрофон' }).props['aria-checked']).toBe(false);
+    await press(getByRole(tree.root, 'switch', { name: 'Микрофон' }));
+    expect(getByRole(tree.root, 'switch', { name: 'Микрофон' }).props['aria-checked']).toBe(true);
+    expect(getByRole(tree.root, 'switch', { name: 'Камера' }).props['aria-checked']).toBe(false);
+  } finally { await unmount(tree); Object.defineProperty(Platform, 'OS', { configurable: true, value: originalOS }); }
 });
 it('opens with devices off, no permission/capture, and joins explicitly with off/off', async () => {
   const join = jest.fn(async () => true);
