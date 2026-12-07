@@ -46,6 +46,65 @@ const mockEnumerateDevices = jest.fn(async () => [
 const mockWebStreamRegistry = new Map<string, CallMediaStream>();
 const mockRemoveStream = jest.fn((url: string) => {mockWebStreamRegistry.delete(url);});
 let mockStreamSequence = 0;
+let mockNativeBridge: NativeMediaBridge | null = null;
+
+/** Models the queued Android bridge: track lookup vanishes on disposal while
+ * an attached Java MediaStream can still retain the disposed Java wrapper. */
+class NativeMediaBridge {
+  queue: Array<() => void> = [];
+  registered = new Set<CallMediaTrack>();
+  disposed = new Set<CallMediaTrack>();
+  remote = new Set<CallMediaTrack>();
+  wrappersReleased = 0;
+  track(kind: 'audio' | 'video', remote = false): CallMediaTrack {
+    const track: CallMediaTrack = {kind, enabled: true, readyState: 'live',
+      stop: jest.fn(() => {track.enabled = false; track.readyState = 'ended';}),
+      release: jest.fn(() => {if (!remote) this.queue.push(() => {this.registered.delete(track); this.disposed.add(track);});}),
+    };
+    this.registered.add(track);
+    if (remote) this.remote.add(track);
+    return track;
+  }
+  stream(tracks: CallMediaTrack[] = []): CallMediaStream {
+    const jsTracks: CallMediaTrack[] = [];
+    const attached = new Set<CallMediaTrack>();
+    const stream: CallMediaStream = {
+      getTracks: () => [...jsTracks],
+      getAudioTracks: () => jsTracks.filter(track => track.kind === 'audio'),
+      getVideoTracks: () => jsTracks.filter(track => track.kind === 'video'),
+      addTrack: track => {
+        jsTracks.push(track);
+        this.queue.push(() => {if (this.registered.has(track)) attached.add(track);});
+      },
+      removeTrack: track => {
+        const index = jsTracks.indexOf(track);
+        if (index >= 0) jsTracks.splice(index, 1);
+        // Android's mediaStreamRemoveTrack looks up the track first. Once
+        // release removed that mapping, this is a no-op, leaving attached stale.
+        this.queue.push(() => {if (this.registered.has(track)) attached.delete(track);});
+      },
+      release: () => {
+        for (const track of [...jsTracks]) stream.removeTrack?.(track);
+        this.queue.push(() => {
+          if ([...attached].some(track => this.disposed.has(track))) throw Error('MediaStreamTrack has been disposed while attached to MediaStream.dispose');
+          attached.clear(); this.wrappersReleased++;
+        });
+      },
+    };
+    tracks.forEach(track => stream.addTrack?.(track));
+    return stream;
+  }
+  closeReceivers(): void {
+    this.queue.push(() => {for (const track of this.remote) {this.registered.delete(track); this.disposed.add(track);}});
+  }
+  flush(): void {
+    const failures: Error[] = [];
+    while (this.queue.length) {
+      try {this.queue.shift()!();} catch (error) {failures.push(error as Error);}
+    }
+    if (failures.length) throw failures[0];
+  }
+}
 
 class MockMediaStream {
   tracks: CallMediaTrack[];
@@ -103,7 +162,7 @@ class MockPeerConnection {
 }
 
 jest.mock('react-native-webrtc', () => ({
-  MediaStream: MockMediaStream,
+  MediaStream: function (tracks: CallMediaTrack[] = []) {return mockNativeBridge?.stream(tracks) ?? new MockMediaStream(tracks);},
   removeStream: mockRemoveStream,
   RTCPeerConnection: MockPeerConnection,
   RTCSessionDescription: class {
@@ -169,6 +228,7 @@ function cameraTrack(deviceId: string): CallMediaTrack {
 
 beforeEach(async () => {
   await disposeCallService();
+  mockNativeBridge = null;
   mockOfferHandler.current = null;
   mockHangupHandler.current = null;
   mockAnswerHandler.current = null;
@@ -199,6 +259,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await disposeCallService();
+  mockNativeBridge?.flush();
+  mockNativeBridge = null;
   jest.restoreAllMocks();
 });
 
@@ -231,6 +293,71 @@ describe('call identity form', () => {
 });
 
 describe('call media layer', () => {
+  it('detaches native local/receiver wrappers before disposing their tracks or peer connection', async () => {
+    const bridge = mockNativeBridge = new NativeMediaBridge();
+    const audio = bridge.track('audio');
+    const video = bridge.track('video');
+    mockGetUserMedia.mockResolvedValueOnce(bridge.stream([audio, video]));
+    await initiateCall(PEER, 'peer', true, {audio: true, video: true});
+    const receiver = bridge.track('audio', true);
+    mockPeerConnections[0].ontrack?.({track: receiver, streams: []});
+    const remoteVideo = bridge.track('video', true);
+    mockPeerConnections[0].ontrack?.({track: remoteVideo, streams: []});
+    mockPeerConnections[0].close.mockImplementation(() => bridge.closeReceivers());
+    bridge.flush();
+    expect(bridge.disposed.has(receiver)).toBe(false);
+    expect(bridge.disposed.has(remoteVideo)).toBe(false);
+    await hangupCall();
+    expect(() => bridge.flush()).not.toThrow();
+    expect(bridge.disposed.has(audio)).toBe(true);
+    expect(bridge.disposed.has(video)).toBe(true);
+    expect(bridge.wrappersReleased).toBe(3);
+  });
+
+  it('disposes late cancelled native capture only after releasing its wrapper', async () => {
+    const bridge = mockNativeBridge = new NativeMediaBridge();
+    let resolve!: (stream: CallMediaStream) => void;
+    mockGetUserMedia.mockImplementationOnce(() => new Promise(yes => {resolve = yes;}));
+    const start = initiateCall(PEER, 'peer', true, {audio: true, video: true});
+    await settle();
+    await hangupCall();
+    const track = bridge.track('audio');
+    resolve(bridge.stream([track]));
+    await expect(start).resolves.toBe('cancelled');
+    expect(() => bridge.flush()).not.toThrow();
+    expect(bridge.disposed.has(track)).toBe(true);
+  });
+
+  it('replaces native camera wrappers without disposing retained live audio, then safely turns camera OFF', async () => {
+    const bridge = mockNativeBridge = new NativeMediaBridge();
+    const audio = bridge.track('audio');
+    mockGetUserMedia.mockResolvedValueOnce(bridge.stream([audio]));
+    await initiateCall(PEER, 'peer', true, {audio: true, video: false});
+    const video = bridge.track('video');
+    mockGetUserMedia.mockResolvedValueOnce(bridge.stream([video]));
+    await setCallVideoEnabled(true);
+    expect(() => bridge.flush()).not.toThrow();
+    expect(bridge.disposed.has(audio)).toBe(false);
+    await setCallVideoEnabled(false);
+    expect(() => bridge.flush()).not.toThrow();
+    expect(bridge.disposed.has(video)).toBe(true);
+    expect(bridge.disposed.has(audio)).toBe(false);
+    await hangupCall();
+    expect(() => bridge.flush()).not.toThrow();
+    expect(bridge.disposed.has(audio)).toBe(true);
+  });
+
+  it('releases failed native late-enable capture without leaving a disposed track attached to its wrapper', async () => {
+    const bridge = mockNativeBridge = new NativeMediaBridge();
+    await initiateCall(PEER, 'peer', true);
+    const track = bridge.track('video');
+    mockGetUserMedia.mockResolvedValueOnce(bridge.stream([track]));
+    mockPeerConnections[0].transceivers[1].sender.replaceTrack.mockImplementationOnce(async () => {throw Error('native replace failed');});
+    await expect(setCallVideoEnabled(true)).resolves.toBe(false);
+    expect(() => bridge.flush()).not.toThrow();
+    expect(bridge.disposed.has(track)).toBe(true);
+  });
+
   it.each([true, false])('keeps outgoing prejoin rear selection across camera OFF/ON (initial video=%s)', async (video) => {
     if (video) mockGetUserMedia.mockResolvedValueOnce(new MockMediaStream([cameraTrack('rear')]));
     await expect(initiateCall(PEER, 'peer', true, {audio: false, video, videoDeviceId: 'rear'})).resolves.toBe('started');

@@ -1229,3 +1229,17 @@ Application/Safari launcher artwork uses a static glass tile; compact interface,
 favicon, monochrome and notification surfaces use the flat key for clarity.
 Adaptive/PWA framing preserves the guaranteed mask-safe central area. Platform
 configuration keeps existing asset paths. See [asset regeneration](assets/logo/README.md).
+
+
+## 26. Call preparation — 2026-12-07
+
+Call preparation uses a compact GlassSurface sheet in the current app theme,
+with the peer identity, small labelled microphone/camera controls and one primary
+join action. Camera preview appears only after explicit camera activation;
+voice calls and camera-OFF states do not reserve an empty video rectangle.
+On phones the sheet sits at the bottom, while desktop windows center it within
+a limited width. Its body scrolls in short windows; close and join stay reachable.
+Active-call controls use small circular icon surfaces and short visible captions,
+while accessibility labels still name the precise action. Capture consent,
+selected-device handling and call signaling remain behavioral concerns described
+in [call media](docs/call-media.md).

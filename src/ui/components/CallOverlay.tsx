@@ -31,7 +31,7 @@
  * заливки глухими — ровно как в `GlassSurface`.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Platform, View, Text, StyleSheet, StatusBar, Vibration, useWindowDimensions, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
+import { Animated, Easing, Platform, View, Text, StyleSheet, StatusBar, Vibration, ActivityIndicator, useWindowDimensions, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
 import { BlurView } from 'expo-blur';
 import Svg, { Defs, Ellipse, RadialGradient, Stop } from 'react-native-svg';
 import { AppPressable } from './AppPressable';
@@ -205,9 +205,11 @@ function RingingRings({ tone }: { tone: CallTone }): React.ReactElement {
   );
 }
 
-function CallControl({ icon, label, tone, overMedia, active = false, onPress }: {
+function CallControl({ icon, label, caption = label, tone, overMedia, active = false, loading = false, onPress }: {
   icon: IoniconName;
   label: string;
+  caption?: string;
+  loading?: boolean;
   tone: CallTone;
   overMedia: boolean;
   active?: boolean;
@@ -231,9 +233,9 @@ function CallControl({ icon, label, tone, overMedia, active = false, onPress }: 
         overMedia={overMedia}
         style={s.controlBtn}
       >
-        <Ionicons name={icon} size={24} color={tone.ink} />
-        <Text style={[s.controlLabel, { color: tone.ink }]}>{label}</Text>
+        {loading ? <ActivityIndicator size="small" color={tone.ink} /> : <Ionicons name={icon} size={24} color={tone.ink} />}
       </CallGlass>
+      <Text style={[s.controlLabel, { color: tone.ink }]}>{caption}</Text>
     </AppPressable>
   );
 }
@@ -545,12 +547,12 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
             }}><Text style={{ color: tone.ink }}>Включить звук собеседника</Text></AppPressable>}
             {showCallControls && (
               <View style={s.controlRow}>
-                <CallControl icon={media.localAudioEnabled ? 'mic' : 'mic-off'} label={pendingMedia.audio === true && !media.localAudioEnabled ? 'Отменить включение микрофона' : media.localAudioEnabled ? 'Выключить микрофон' : 'Включить микрофон'} tone={tone} overMedia={hasRemoteVideo} active={!media.localAudioEnabled} onPress={onMute} />
+                <CallControl caption="Микрофон" loading={pendingMedia.audio === true && !media.localAudioEnabled} icon={media.localAudioEnabled ? 'mic' : 'mic-off'} label={pendingMedia.audio === true && !media.localAudioEnabled ? 'Отменить включение микрофона' : media.localAudioEnabled ? 'Выключить микрофон' : 'Включить микрофон'} tone={tone} overMedia={hasRemoteVideo} active={!media.localAudioEnabled} onPress={onMute} />
                 {Platform.OS !== 'web' && <CallControl icon={speakerOn ? 'volume-high' : 'volume-medium'} label={speakerOn ? 'Динамик' : 'Трубка'} tone={tone} overMedia={hasRemoteVideo} active={speakerOn} onPress={onSpeakerToggle} />}
                 {call.isVideo && (
                   <>
-                    <CallControl icon={media.localVideoEnabled ? 'videocam' : 'videocam-off'} label={pendingMedia.video === true && !media.localVideoEnabled ? 'Отменить включение камеры' : media.localVideoEnabled ? 'Выключить камеру' : 'Включить камеру'} tone={tone} overMedia={hasRemoteVideo} active={!media.localVideoEnabled} onPress={onVideoToggle} />
-                    {media.localVideoEnabled && media.canSwitchCamera && <CallControl icon="camera-reverse" label="Сменить камеру" tone={tone} overMedia={hasRemoteVideo} onPress={onCameraFlip} />}
+                    <CallControl caption="Камера" loading={pendingMedia.video === true && !media.localVideoEnabled} icon={media.localVideoEnabled ? 'videocam' : 'videocam-off'} label={pendingMedia.video === true && !media.localVideoEnabled ? 'Отменить включение камеры' : media.localVideoEnabled ? 'Выключить камеру' : 'Включить камеру'} tone={tone} overMedia={hasRemoteVideo} active={!media.localVideoEnabled} onPress={onVideoToggle} />
+                    {media.localVideoEnabled && media.canSwitchCamera && <CallControl caption="Сменить" icon="camera-reverse" label="Сменить камеру" tone={tone} overMedia={hasRemoteVideo} onPress={onCameraFlip} />}
                   </>
                 )}
               </View>
@@ -624,9 +626,9 @@ const s = StyleSheet.create({
   // в узкой колонке встают 2×2 сами.
   controlsWide: { flexShrink: 0, paddingTop: 0, paddingHorizontal: 0, marginLeft: spacing.xl },
   controlRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'center', flexWrap: 'wrap', columnGap: spacing.md, rowGap: spacing.md },
-  controlSlot: { borderRadius: radius.lg },
-  controlBtn: { alignItems: 'center', justifyContent: 'center', paddingVertical: spacing.md, paddingHorizontal: spacing.sm, borderRadius: radius.lg, minWidth: 76, minHeight: 72 },
-  controlLabel: { fontSize: font.xs, marginTop: spacing.xs, textAlign: 'center' },
+  controlSlot: { minWidth: 60, maxWidth: 80, alignItems: 'center', borderRadius: radius.md },
+  controlBtn: { alignItems: 'center', justifyContent: 'center', width: 52, height: 52, borderRadius: radius.full },
+  controlLabel: { fontSize: font.xs, marginTop: spacing.sm, textAlign: 'center' },
   hangupRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'center', columnGap: 48 },
   answerAction: { alignItems: 'center' },
   incomingLabel: { fontSize: font.sm, minWidth: 72, textAlign: 'center', marginTop: spacing.sm },

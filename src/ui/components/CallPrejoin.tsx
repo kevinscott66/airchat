@@ -7,7 +7,9 @@ import { acquireCallPreviewMedia, listCallVideoInputs, type CallMediaPreferences
 import { AppModal } from './AppModal';
 import { AppPressable } from './AppPressable';
 import { CallRtcView, stopPreviewStream, streamUrl, isLocalPreviewMirrored } from './callMediaView';
-import { callLayout, callTone, font, radius, spacing } from '../theme';
+import { avatarShape, font, primaryInk, radius, scrim, spacing } from '../theme';
+import { useColors } from '../ThemeContext';
+import { GlassSurface } from './GlassSurface';
 import { nameInitials } from '../../core/social/contactLabel';
 import { showError } from './userFeedback';
 
@@ -30,8 +32,9 @@ export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel 
   const alive = useRef(true);
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
-  const wide = width > height && width >= callLayout.wideMinWidth;
-  const tone = callTone('active');
+  const desktop = width >= 640;
+  const colors = useColors();
+  const primary = primaryInk(colors);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -91,41 +94,54 @@ export function CallPrejoin({ name, isVideo, incoming = false, onJoin, onCancel 
   const mirror = isLocalPreviewMirrored(preview);
   const disabled = busy || joining;
   return (
-    <AppModal visible animationType="fade" presentationStyle="fullScreen" onRequestClose={onCancel}>
-      <ScrollView style={[s.root, { backgroundColor: tone.fill }]} contentContainerStyle={[s.content, { paddingTop: Math.max(insets.top, spacing.xl), paddingBottom: Math.max(insets.bottom, spacing.xl) }, wide && s.wide]}>
-        <View style={[s.stage, wide && s.stageWide]}>
-          <Text accessibilityRole="header" style={[s.title, { color: tone.ink }]}>{incoming ? 'Входящий звонок' : 'Перед звонком'}</Text>
-          <Text style={[s.name, { color: tone.inkMuted }]} numberOfLines={2}>{name}</Text>
-          <View style={[s.preview, { backgroundColor: tone.chip, height: wide ? Math.max(160, height - 160) : Math.min(280, Math.max(160, height * 0.34)) }]}>
-            {preferences.video && url && CallRtcView ? <CallRtcView key={url} style={StyleSheet.absoluteFill} streamURL={url} mirror={mirror} objectFit="cover" zOrder={0} accessibilityLabel="Предпросмотр вашей камеры" {...(Platform.OS === 'web' ? { muted: true } : {})} /> : <>
-              <Text style={[s.initials, { color: tone.ink }]}>{nameInitials(name)}</Text>
-              <Text style={[s.note, { color: tone.inkMuted }]}>{isVideo ? 'Камера выключена' : 'Голосовой звонок'}</Text>
-            </>}
+    <AppModal visible transparent animationType="fade" onRequestClose={onCancel}>
+      <View style={[s.overlay, { paddingTop: insets.top + spacing.md }, desktop && s.overlayDesktop]}>
+        <AppPressable noScale accessible={false} style={[StyleSheet.absoluteFill, { backgroundColor: scrim.modal }]} onPress={onCancel} />
+        <GlassSurface variant="prominent" style={[s.sheet, { maxHeight: height - insets.top - spacing.md }, desktop && s.sheetDesktop]}>
+          <View style={s.heading}>
+            <View style={[s.avatar, { backgroundColor: colors.background }]}><Text style={[s.initials, { color: colors.text }]}>{nameInitials(name)}</Text></View>
+            <View style={s.identity}>
+              <Text accessibilityRole="header" style={[s.name, { color: colors.text }]} numberOfLines={2}>{name}</Text>
+              <Text style={[s.note, { color: colors.textSecondary }]}>{incoming ? (isVideo ? 'Входящий видеозвонок' : 'Входящий звонок') : (isVideo ? 'Видеозвонок' : 'Звонок')}</Text>
+            </View>
+            <AppPressable accessibilityRole="button" accessibilityLabel={incoming ? 'Отклонить' : 'Отмена'} onPress={onCancel} style={s.close}><Ionicons name="close" size={22} color={colors.textMuted} /></AppPressable>
           </View>
-        </View>
-        <View style={[s.controls, wide && s.controlsWide]}>
-          <Text style={[s.note, { color: tone.inkMuted }]}>До подключения собеседник вас не слышит и не видит.</Text>
-          <AppPressable accessibilityRole="switch" accessibilityLabel="Микрофон" {...(Platform.OS === 'web' ? { 'aria-checked': preferences.audio, 'aria-disabled': disabled } : {})} accessibilityState={{ checked: preferences.audio, disabled }} disabled={disabled} onPress={() => { void change({ ...preferences, audio: !preferences.audio }); }} style={[s.control, { backgroundColor: preferences.audio ? tone.chipActive : tone.chip }]}>
-            <Ionicons name={preferences.audio ? 'mic' : 'mic-off'} size={22} color={tone.ink} /><Text style={[s.label, { color: tone.ink }]}>{preferences.audio ? 'Микрофон включён' : 'Микрофон выключен'}</Text>
-          </AppPressable>
-          {isVideo && <AppPressable accessibilityRole="switch" accessibilityLabel="Камера" {...(Platform.OS === 'web' ? { 'aria-checked': preferences.video, 'aria-disabled': disabled } : {})} accessibilityState={{ checked: preferences.video, disabled }} disabled={disabled} onPress={() => { void change({ ...preferences, video: !preferences.video }); }} style={[s.control, { backgroundColor: preferences.video ? tone.chipActive : tone.chip }]}>
-            <Ionicons name={preferences.video ? 'videocam' : 'videocam-off'} size={22} color={tone.ink} /><Text style={[s.label, { color: tone.ink }]}>{preferences.video ? 'Камера включена' : 'Камера выключена'}</Text>
-          </AppPressable>}
-          {preferences.video && cameras.length > 1 && <AppPressable accessibilityRole="button" accessibilityLabel="Сменить камеру" disabled={disabled} onPress={flip} style={[s.control, { backgroundColor: tone.chip }]}><Ionicons name="camera-reverse" size={22} color={tone.ink} /><Text style={[s.label, { color: tone.ink }]}>Сменить камеру</Text></AppPressable>}
-          {error ? <Text accessibilityRole="alert" style={[s.note, { color: tone.ink }]}>{error}</Text> : null}
-          {busy && <ActivityIndicator color={tone.ink} accessibilityLabel="Включаем устройство" />}
-          <AppPressable accessibilityRole="button" accessibilityLabel={incoming ? 'Присоединиться' : 'Позвонить'} disabled={disabled} accessibilityState={{ disabled, busy: joining }} onPress={() => { void join(); }} style={[s.join, { backgroundColor: tone.accept, opacity: disabled ? 0.6 : 1 }]}><Text style={[s.joinLabel, { color: tone.acceptInk }]}>{joining ? 'Подключаем…' : incoming ? 'Присоединиться' : 'Позвонить'}</Text></AppPressable>
-          <AppPressable accessibilityRole="button" accessibilityLabel={incoming ? 'Отклонить' : 'Отмена'} onPress={onCancel} style={s.cancel}><Text style={[s.label, { color: tone.inkMuted }]}>{incoming ? 'Отклонить' : 'Отмена'}</Text></AppPressable>
-        </View>
-      </ScrollView>
+          <ScrollView style={s.body} contentContainerStyle={s.bodyContent}>
+            {preferences.video && url && CallRtcView && <View style={[s.preview, { backgroundColor: colors.background, height: Math.min(240, Math.max(120, height * 0.3)) }]}>
+              <CallRtcView key={url} style={StyleSheet.absoluteFill} streamURL={url} mirror={mirror} objectFit="cover" zOrder={0} accessibilityLabel="Предпросмотр вашей камеры" {...(Platform.OS === 'web' ? { muted: true } : {})} />
+            </View>}
+            <View style={s.deviceRow}>
+              <AppPressable accessibilityRole="switch" accessibilityLabel="Микрофон" {...(Platform.OS === 'web' ? { 'aria-checked': preferences.audio, 'aria-disabled': disabled } : {})} accessibilityState={{ checked: preferences.audio, disabled }} disabled={disabled} onPress={() => { void change({ ...preferences, audio: !preferences.audio }); }} style={s.device}>
+                <View style={[s.deviceGlyph, { backgroundColor: preferences.audio ? colors.primary : colors.background }]}><Ionicons name={preferences.audio ? 'mic' : 'mic-off'} size={24} color={preferences.audio ? primary.text : colors.textMuted} /></View>
+                <Text style={[s.label, { color: colors.text }]}>Микрофон</Text>
+              </AppPressable>
+              {isVideo && <AppPressable accessibilityRole="switch" accessibilityLabel="Камера" {...(Platform.OS === 'web' ? { 'aria-checked': preferences.video, 'aria-disabled': disabled } : {})} accessibilityState={{ checked: preferences.video, disabled }} disabled={disabled} onPress={() => { void change({ ...preferences, video: !preferences.video }); }} style={s.device}>
+                <View style={[s.deviceGlyph, { backgroundColor: preferences.video ? colors.primary : colors.background }]}><Ionicons name={preferences.video ? 'videocam' : 'videocam-off'} size={24} color={preferences.video ? primary.text : colors.textMuted} /></View>
+                <Text style={[s.label, { color: colors.text }]}>Камера</Text>
+              </AppPressable>}
+              {preferences.video && cameras.length > 1 && <AppPressable accessibilityRole="button" accessibilityLabel="Сменить камеру" disabled={disabled} onPress={flip} style={s.device}><View style={[s.deviceGlyph, { backgroundColor: colors.background }]}><Ionicons name="camera-reverse" size={24} color={colors.text} /></View><Text style={[s.label, { color: colors.text }]}>Сменить</Text></AppPressable>}
+            </View>
+            <Text style={[s.note, { color: colors.textSecondary }]}>До подключения вас не слышно и не видно.</Text>
+            {error ? <Text accessibilityRole="alert" style={[s.note, { color: colors.text }]}>{error}</Text> : null}
+            {busy && <ActivityIndicator color={colors.primary} accessibilityLabel="Включаем устройство" />}
+          </ScrollView>
+          <View style={[s.footer, { paddingBottom: Math.max(desktop ? spacing.lg : insets.bottom, spacing.lg) }]}>
+            <AppPressable accessibilityRole="button" accessibilityLabel={incoming ? 'Присоединиться' : 'Позвонить'} disabled={disabled} accessibilityState={{ disabled, busy: joining }} onPress={() => { void join(); }} style={[s.join, { backgroundColor: colors.primary, opacity: disabled ? 0.6 : 1 }]}><Text style={[s.joinLabel, { color: primary.text }]}>{joining ? 'Подключаем…' : incoming ? 'Присоединиться' : 'Позвонить'}</Text></AppPressable>
+          </View>
+        </GlassSurface>
+      </View>
     </AppModal>
   );
 }
 const s = StyleSheet.create({
-  root: { flex: 1 }, content: { flexGrow: 1, paddingHorizontal: spacing.xl, gap: spacing.xl, justifyContent: 'center' },
-  wide: { flexDirection: 'row', alignItems: 'center' }, stage: { flexShrink: 1, gap: spacing.sm }, stageWide: { flex: 1 },
-  title: { fontSize: font.xxl, fontWeight: '700' }, name: { fontSize: font.lg }, preview: { borderRadius: radius.lg, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', gap: spacing.sm, marginTop: spacing.md },
-  initials: { fontSize: font.xxl, fontWeight: '700' }, controls: { gap: spacing.md }, controlsWide: { width: 300, flexShrink: 0 },
-  note: { fontSize: font.sm, lineHeight: 21 }, control: { minHeight: 48, borderRadius: radius.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.md, flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  label: { fontSize: font.md }, join: { minHeight: 48, borderRadius: radius.md, justifyContent: 'center', alignItems: 'center', marginTop: spacing.sm, paddingHorizontal: spacing.lg }, joinLabel: { fontSize: font.md, fontWeight: '700' }, cancel: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  overlay: { flex: 1, justifyContent: 'flex-end' }, overlayDesktop: { justifyContent: 'center', alignItems: 'center', paddingHorizontal: spacing.xl },
+  sheet: { borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl, overflow: 'hidden', width: '100%' }, sheetDesktop: { maxWidth: 480, borderRadius: radius.lg },
+  heading: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingTop: spacing.lg, paddingBottom: spacing.md },
+  avatar: { ...avatarShape(44), alignItems: 'center', justifyContent: 'center' }, initials: { fontSize: font.md, fontWeight: '700' }, identity: { flex: 1, gap: spacing.xs }, name: { fontSize: font.lg, fontWeight: '600' },
+  close: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radius.full },
+  body: { flexGrow: 0, flexShrink: 1 }, bodyContent: { paddingHorizontal: spacing.lg, gap: spacing.md },
+  preview: { borderRadius: radius.md, overflow: 'hidden' }, deviceRow: { flexDirection: 'row', justifyContent: 'center', gap: spacing.md },
+  device: { flex: 1, minHeight: 80, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md, paddingVertical: spacing.sm, gap: spacing.sm }, deviceGlyph: { width: 52, height: 52, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center' },
+  label: { fontSize: font.sm, fontWeight: '500' }, note: { fontSize: font.sm, lineHeight: 20 },
+  footer: { paddingHorizontal: spacing.lg, paddingTop: spacing.lg }, join: { minHeight: 48, borderRadius: radius.md, justifyContent: 'center', alignItems: 'center', paddingHorizontal: spacing.lg }, joinLabel: { fontSize: font.md, fontWeight: '600' },
 });
