@@ -34,13 +34,18 @@ export function streamUrl(stream: CallMediaStream | null): string | null {
 /** Only preview-owned streams belong here, never a live receiver aggregate. */
 export function stopPreviewStream(stream: CallMediaStream | null): void {
   if (!stream) return;
-  for (const track of stream.getTracks?.() ?? []) {
-    try { track.stop(); } catch { /* release every remaining track */ }
-    try { track.release?.(); } catch { /* native cleanup is best effort */ }
+  const tracks = [...(stream.getTracks?.() ?? [])];
+  for (const track of tracks) {
+    try { track.stop(); } catch { /* disable capture before native cleanup */ }
   }
   const url = streamUrl(stream);
+  // RNWebRTC must detach tracks while they are still valid in its native map.
+  // Disposing them first leaves a disposed AudioTrack in MediaStream.dispose.
+  try { stream.release?.(false); } catch { /* wrapper cleanup is best effort */ }
+  for (const track of tracks) {
+    try { track.release?.(); } catch { /* release every owned capturer */ }
+  }
   if (url) moduleForView()?.removeStream?.(url);
-  try { stream.release?.(false); } catch { /* never release unrelated tracks */ }
 }
 export async function resumeCallPlayback(url: string): Promise<boolean> {
   return await moduleForView()?.resumePlayback?.(url) ?? false;

@@ -921,12 +921,23 @@ function stopStream(stream: CallMediaStream | null): void {
 
 function stopTrack(track: CallMediaTrack): void {
   try { track.stop(); } catch { /* ignore individual native track failures */ }
+}
+
+function releaseTrack(track: CallMediaTrack): void {
   try { track.release?.(); } catch { /* native local source disposal is best effort */ }
 }
 
+/** Native wrapper detach must enter the bridge queue before track disposal. */
+function disposeOwnedStream(stream: CallMediaStream | null): void {
+  const tracks = stream?.getTracks?.() ?? [];
+  tracks.forEach(stopTrack);
+  releaseStream(stream);
+  tracks.forEach(releaseTrack);
+}
+
 function clearRemoteStream(): void {
-  stopStream(remoteStream);
-  if (ownsRemoteStream) releaseStream(remoteStream);
+  if (ownsRemoteStream) disposeOwnedStream(remoteStream);
+  else stopStream(remoteStream);
   ownsRemoteStream = false;
   remoteStream = null;
   emitMedia();
@@ -936,6 +947,8 @@ function cleanupCallResources(): void {
   const oldLocalStream = localStream;
   const oldRemoteStream = remoteStream;
   const oldPc = pc;
+  const oldLocalTracks = oldLocalStream?.getTracks?.() ?? [];
+  const oldRemoteTracks = oldRemoteStream?.getTracks?.() ?? [];
   acceptingCallId = null;
   mediaRequests.audio += 1;
   mediaRequests.video += 1;
@@ -959,12 +972,16 @@ function cleanupCallResources(): void {
     try { oldPc.onicecandidate = null; } catch { /* ignore */ }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     try { (oldPc as any).oniceconnectionstatechange = null; } catch { /* ignore */ }
-    try { oldPc.close(); } catch { /* ignore */ }
   }
   stopStream(oldLocalStream);
   if (oldRemoteStream !== oldLocalStream) stopStream(oldRemoteStream);
+  // Android resolves removeTrack through its live track map. Releasing a
+  // track first leaves a disposed Java track attached to MediaStream.dispose.
   releaseStream(oldLocalStream);
   if (ownsRemoteStream) releaseStream(oldRemoteStream);
+  try { oldPc?.close(); } catch { /* ignore */ }
+  oldLocalTracks.forEach(releaseTrack);
+  if (oldRemoteStream !== oldLocalStream) oldRemoteTracks.forEach(releaseTrack);
   ownsRemoteStream = false;
   emitMedia();
 }
@@ -1079,9 +1096,10 @@ function installLocalTrack(kind: MediaKind, track: CallMediaTrack, acquired: Cal
     replaced.forEach((item) => previous.removeTrack?.(item));
     previous.addTrack(track);
   }
-  replaced.forEach(stopTrack);
   if (previous !== localStream) releaseStream(previous);
   if (acquired !== localStream) releaseStream(acquired);
+  replaced.forEach(stopTrack);
+  replaced.forEach(releaseTrack);
   if (kind === 'video') rememberSelectedCamera(track);
   emitMedia();
 }
@@ -1106,14 +1124,15 @@ async function setCallMediaEnabled(kind: MediaKind, enabled: boolean): Promise<b
       try { await sender.replaceTrack(null); } catch { /* disabled tracks remain private even on detach failure */ }
       if (!current()) return false;
       const old = tracksOf(localStream, kind);
+      old.forEach(stopTrack);
       old.forEach((track) => {
         localStream?.removeTrack?.(track);
-        stopTrack(track);
       });
       if (!localStream?.getTracks?.().length) {
         releaseStream(localStream);
         localStream = null;
       }
+      old.forEach(releaseTrack);
       emitMedia();
       return false;
     }
@@ -1127,18 +1146,17 @@ async function setCallMediaEnabled(kind: MediaKind, enabled: boolean): Promise<b
         audio: kind === 'audio', video: kind === 'video', videoDeviceId: selectedVideoDeviceId,
       })) as CallMediaStream;
       const track = tracksOf(acquired, kind)[0];
-      if (!track || !current()) { stopStream(acquired); releaseStream(acquired); return false; }
+      if (!track || !current()) { disposeOwnedStream(acquired); return false; }
       track.enabled = false;
       await sender.replaceTrack(track);
       // RNWebRTC124 swallows native replaceTrack errors; track identity is the acknowledgement.
-      if (!current() || sender.track !== track) { stopStream(acquired); releaseStream(acquired); return false; }
+      if (!current() || sender.track !== track) { disposeOwnedStream(acquired); return false; }
       track.enabled = true;
       installLocalTrack(kind, track, acquired);
       if (kind === 'video') await refreshCallCameraAvailability();
       return current() && mediaEnabled(localStream, kind);
     } catch (e) {
-      stopStream(acquired);
-      releaseStream(acquired);
+      disposeOwnedStream(acquired);
       log.warn('call_media_enable_failed', {kind, err: e instanceof Error ? e.message : String(e)});
       if (current()) emitMedia();
       return false;
@@ -2249,8 +2267,7 @@ export async function initiateCall(peerPubB64: string, peerName: string, isVideo
     // (currentCall сброшен в _hangup), микрофон/камера должны остаться выключены.
     // Раньше мы всё равно присваивали localStream и треки продолжали стримить.
     if (callGeneration !== generation || !currentCall || currentCall.state !== 'outgoing') {
-      stopStream(freshStream);
-      releaseStream(freshStream);
+      disposeOwnedStream(freshStream);
       log.info('call_initiate_stale_abort');
       return 'cancelled';
     }
@@ -2385,8 +2402,7 @@ export async function acceptCall(media: CallMediaPreferences = MEDIA_OFF, signal
         hadPending: !!pendingOffer,
         curState: currentCall?.state,
       });
-      stopStream(freshStream);
-      releaseStream(freshStream);
+      disposeOwnedStream(freshStream);
       return false;
     }
     localStream = freshStream;
@@ -2537,18 +2553,17 @@ export async function switchCamera(): Promise<boolean> {
       if (!sender || !wrtc) return false;
       acquired = await wrtc.mediaDevices.getUserMedia({ audio: false, video: {deviceId: {exact: target.deviceId}} }) as CallMediaStream;
       const replacement = tracksOf(acquired, 'video')[0];
-      if (!replacement || !current()) { stopStream(acquired); releaseStream(acquired); return false; }
+      if (!replacement || !current()) { disposeOwnedStream(acquired); return false; }
       replacement.enabled = false;
       await sender.replaceTrack(replacement);
-      if (!current() || sender.track !== replacement) { stopStream(acquired); releaseStream(acquired); return false; }
+      if (!current() || sender.track !== replacement) { disposeOwnedStream(acquired); return false; }
       replacement.enabled = true;
       rememberSelectedCamera(replacement, target.deviceId);
       installLocalTrack('video', replacement, acquired);
       await refreshCallCameraAvailability();
       return current();
     } catch (e) {
-      stopStream(acquired);
-      releaseStream(acquired);
+      disposeOwnedStream(acquired);
       log.warn('call_camera_switch_failed', {err: e instanceof Error ? e.message : String(e)});
       return false;
     }

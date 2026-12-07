@@ -22,3 +22,20 @@ it('releases preview capture and its registry entry without requesting release o
   expect(track.stop).toHaveBeenCalledTimes(1); expect(track.release).toHaveBeenCalledTimes(1);
   expect(local.release).toHaveBeenCalledWith(false); expect(mockRemove).toHaveBeenCalledWith('local');
 });
+it('detaches the native stream before disposing the track used by its bridge', () => {
+  // RNWebRTC Java removeTrack resolves the live local-track map. Once that
+  // entry is disposed it cannot detach, and native stream.dispose throws.
+  const bridge: Array<() => void> = [];
+  let disposed = false, attached = true, wrapperReleased = false;
+  const track = { enabled: true, stop: jest.fn(), release: () => { bridge.push(() => { disposed = true; }); } };
+  const local: CallMediaStream = {
+    toURL: () => 'native-preview', getTracks: () => [track],
+    release: () => {
+      bridge.push(() => { if (!disposed) attached = false; });
+      bridge.push(() => { if (attached && disposed) throw new Error('MediaStreamTrack has been disposed.'); wrapperReleased = true; });
+    },
+  };
+  stopPreviewStream(local);
+  expect(() => bridge.forEach((operation) => operation())).not.toThrow();
+  expect(wrapperReleased).toBe(true); expect(disposed).toBe(true);
+});

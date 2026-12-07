@@ -10,7 +10,7 @@ or video. Existing ICE/STUN/TURN configuration still determines connectivity.
 All UI outgoing entry points use `src/ui/callPreparation.ts`. Preparation is
 local UI state, separate from the signaling call state. The overlay displays
 `CallPrejoin` before starting an outgoing call or accepting an unlocked incoming
-call. Microphone and camera start OFF. Only an explicit switch requests the
+call in a compact themed sheet. Microphone and camera start OFF. Only an explicit switch requests the
 selected device permissions and captures a local preview. The peer receives
 nothing from that preview. Joining stops/releases the preview, then passes the
 chosen media preferences to the call service. A locked incoming call retains its
@@ -41,7 +41,11 @@ flip button.
 Remote track events may be streamless, split across streams, or append video to
 an existing stream. The service builds fresh aggregate wrappers while retaining
 live receiver tracks. Replacing a wrapper releases its registration, never its
-shared tracks. Call teardown closes the connection and stops owned media.
+shared tracks. Native teardown stops capture, detaches owned stream wrappers while their tracks
+are still registered, closes the connection, then disposes owned tracks.
+RNWebRTC Android queues these operations: disposing a track before wrapper
+detachment can leave a disposed Java track inside MediaStream.dispose and crash
+outside JavaScript error handling. Preview cleanup follows the same order.
 
 ## Rendering and browser playback
 
