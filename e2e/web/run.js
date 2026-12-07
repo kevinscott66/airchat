@@ -70,8 +70,46 @@ function serve(root) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
+function ownedTemporaryDirectory(prefix) {
+  const parent = path.resolve(process.env.AIRCHAT_E2E_RESOURCE_DIR || os.tmpdir());
+  fs.mkdirSync(parent, {recursive: true, mode: 0o700});
+  const directory = fs.mkdtempSync(path.join(parent, prefix));
+  fs.chmodSync(directory, 0o700);
+  fs.writeFileSync(path.join(directory, '.airchat-e2e-owner.json'), JSON.stringify({pid: process.pid, prefix}), {mode: 0o600});
+  return directory;
+}
+
+function trashOwnedTemporaryDirectory(directory) {
+  const marker = JSON.parse(fs.readFileSync(path.join(directory, '.airchat-e2e-owner.json'), 'utf8'));
+  if (marker.pid !== process.pid || !path.basename(directory).startsWith(marker.prefix)) {
+    throw new Error('Refusing to clean an unowned browser fixture directory');
+  }
+  const trash = path.join(os.homedir(), '.Trash');
+  if (!fs.existsSync(trash)) {
+    console.error(`Trash unavailable; retained owned fixture: ${directory}`);
+    return null;
+  }
+  const destination = path.join(trash, `${path.basename(directory)}-${Date.now()}-${process.pid}`);
+  fs.renameSync(directory, destination);
+  if (fs.existsSync(directory) || !fs.existsSync(destination)) throw new Error('Fixture Trash move was not verified');
+  return destination;
+}
+
+async function stopOwnedProcess(proc) {
+  if (!proc || !proc.pid || proc.exitCode !== null || proc.signalCode !== null) return;
+  const exited = new Promise(resolve => proc.once('exit', resolve));
+  proc.kill('SIGTERM');
+  await Promise.race([exited, sleep(2000)]);
+  if (proc.exitCode === null && proc.signalCode === null) {
+    proc.kill('SIGKILL');
+    await Promise.race([exited, sleep(3000)]);
+  }
+  if (proc.exitCode === null && proc.signalCode === null) throw new Error(`Owned process did not exit: ${proc.pid}`);
+}
+
 async function launchChrome(chromePath, extraArgs = []) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'airchat-e2e-'));
+  if (!chromePath) throw new Error('Chrome not found (set CHROME_PATH)');
+  const profile = ownedTemporaryDirectory('airchat-e2e-');
   const proc = spawn(chromePath, [
     '--headless=new',
     '--remote-debugging-port=0',
@@ -98,23 +136,18 @@ async function launchChrome(chromePath, extraArgs = []) {
     proc.on('error', (error) => { clearTimeout(timer); reject(error); });
     });
   } catch (error) {
-    const exited = new Promise(resolve => proc.once('exit', resolve));
-    proc.kill('SIGKILL');
-    await Promise.race([exited, sleep(5000)]);
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await stopOwnedProcess(proc);
+    trashOwnedTemporaryDirectory(profile);
     throw error;
   }
   return {
     wsUrl,
+    pid: proc.pid,
+    profile,
     async close() {
-      const exited = new Promise((r) => proc.once('exit', r));
-      proc.kill('SIGKILL');
-      await Promise.race([exited, sleep(5000)]);
-      try {
-        fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-      } catch {
-        /* временный профиль; ОС подчистит */
-      }
+      await stopOwnedProcess(proc);
+      const trashed = trashOwnedTemporaryDirectory(profile);
+      console.log(`Owned Chrome exited: ${proc.pid}; profile ${trashed ? `moved to Trash: ${trashed}` : `retained: ${profile}`}`);
     },
   };
 }
@@ -268,7 +301,7 @@ async function main() {
   console.log('e2e:web: OK');
 }
 
-module.exports = { findChrome, serve, launchChrome, connect, sleep };
+module.exports = { findChrome, serve, launchChrome, connect, sleep, ownedTemporaryDirectory, trashOwnedTemporaryDirectory, stopOwnedProcess };
 
 if (require.main === module) main().catch((err) => {
   console.error(`e2e:web: ${err.stack || err}`);

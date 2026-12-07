@@ -17,12 +17,55 @@ application source configuration are unchanged. The isolated Chrome profiles acc
 run; no browser-wide trust setting is changed. Non-loopback HTTP requests
 are denied through DevTools; a dead local proxy and resolver rules also prevent
 external browser connections. The harness never uses production services to
-create accounts or deliver messages. All fixture databases, browser profiles,
-certificates and copied assets are removed on normal success or failure.
+create accounts or deliver messages. Owned fixture databases, browser profiles,
+certificates and copied assets move to the macOS Trash after their exact process
+handles have stopped. If Trash is unavailable, the retained path is reported.
 
 This is a desktop web test. It does not establish native OpenFlux availability,
 Yandex browser-session integration, iOS provisioning, background Apple Push,
 real microphone quality or delivery over restrictive external networks.
+
+## Scoped call acceptance
+
+`--calls-only` creates the two local accounts and reciprocal contacts, then runs
+`call-acceptance.js`. It requires the existing vault/signaling dependencies and
+Chrome; it does not require ntfy. Use a fresh evidence directory for each run:
+
+```sh
+AIRCHAT_TEST_VAULT_SOURCE_URL=https://vault.dobropalm.tech \
+AIRCHAT_E2E_RESOURCE_DIR=/absolute/task/resources \
+AIRCHAT_E2E_CALL_EVIDENCE=/absolute/task/call-evidence \
+node e2e/web/two-clients.js /path/to/export --calls-only
+```
+
+For an isolated checkout without nested server dependencies, `NODE_PATH` can
+point to existing signaling/vault dependency directories without installation.
+`AIRCHAT_TEST_VAULT_SOURCE_URL` is needed when the export uses a service URL that
+the checkout's `.env` does not supply to the disposable-copy URL rewriter.
+
+The loopback fixture injects browser API observers before app bundles, retaining
+capture/peer connection references for `getStats()` without production debug
+exports. It uses fake devices and host ICE candidates only; external STUN/TURN
+is disabled in the fixture, and external HTTP requests remain denied. Signed
+account enrollment and call authorization are unchanged. Diagnostics contain
+capture/connection counters, media playback state, physical click geometry and
+event types, and post-onboarding fixture screenshots; they exclude account
+storage, recovery words, keys and SDP.
+
+The scenario checks OFF/OFF preparation without capture/PC creation, local preview
+and cancellation, one-camera flip visibility, two-way voice/video RTP and playback,
+changing decoded video pixels, camera OFF/ON/pending cancellation and hangup.
+The latest bounded run of export 4.32.1101 passed account/session/contact setup,
+OFF/OFF accessibility/default-capture checks and responsive prejoin screenshots
+at 390×640, 1280×900 and 700×400. It then stopped because a physical click on the
+camera toggle did not change its state. Both browsers still had zero captures and
+zero peer connections. A missed/cancelled click during viewport reflow has not
+been distinguished from an application event defect; the next diagnostic records
+the target hit stack and trusted pointer/click events. Do not bypass physical
+activation with DOM `.click()` or claim the later RTP/video scenarios passed.
+This mode is not a required CI gate until the complete scenario passes. Chrome
+fake-device results do not establish native capture, acoustic quality or external
+network traversal.
 
 ## Public-site manual acceptance, 24 October 2026
 

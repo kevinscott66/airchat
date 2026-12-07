@@ -4,7 +4,6 @@
 // Isolated real browser/backend acceptance. Never points a fixture identity at production.
 const fs = require('node:fs');
 const path = require('node:path');
-const os = require('node:os');
 const https = require('node:https');
 const http = require('node:http');
 const net = require('node:net');
@@ -17,23 +16,38 @@ const {
   serve,
   launchChrome,
   connect,
-  sleep
+  sleep,
+  ownedTemporaryDirectory,
+  trashOwnedTemporaryDirectory,
+  stopOwnedProcess
 } = require('./run');
 const {
   createSignalingServer
 } = require('../../signaling-server');
 const source = path.resolve(process.argv[2] || 'dist');
 const accountsOnly = process.argv.includes('--accounts-only');
+const callsOnly = process.argv.includes('--calls-only');
 const envFile = path.join(__dirname, '../../.env');
 const sourceVaultUrl = process.env.AIRCHAT_TEST_VAULT_SOURCE_URL || (fs.existsSync(envFile) ? require('node:util').parseEnv(fs.readFileSync(envFile, 'utf8')).EXPO_PUBLIC_CLOUD_VAULT_URL : '');
 async function main() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'airchat-browser-pair-'));
+  const dir = ownedTemporaryDirectory('airchat-browser-pair-');
+  console.log(`Owned backend fixture: pid=${process.pid}; directory=${dir}`);
   const browsers = [],
     proxies = [],
     sockets = new Set(),
     blocked = new Set();
   let vault, signaling, syncDb, staticServer, relay;
   const responses = {};
+  function recordResources() {
+    const evidence = process.env.AIRCHAT_E2E_CALL_EVIDENCE;
+    if (!callsOnly || !evidence) return;
+    fs.mkdirSync(evidence, {recursive: true, mode: 0o700});
+    fs.writeFileSync(path.join(evidence, 'fixture-resources.json'), JSON.stringify({
+      ownerPid: process.pid, fixtureDirectory: dir,
+      browsers: browsers.map(({chrome}) => ({pid: chrome.pid, profile: chrome.profile})),
+    }, null, 2), {mode: 0o600});
+  }
+  recordResources();
   try {
     process.env.CLOUD_VAULT_DIR = path.join(dir, 'vault');
     process.env.SYNC_DB_FILE = path.join(dir, 'sync.sqlite');
@@ -99,7 +113,7 @@ async function main() {
     const vaultUrl = await proxy(vault.address().port, 'vault'),
       signalUrl = await proxy(signalPort, 'signaling');
     let relayUrl = 'https://127.0.0.1:9';
-    if (!accountsOnly) {
+    if (!accountsOnly && !callsOnly) {
       if (!process.env.NTFY_BIN) throw Error('NTFY_BIN must point to a local ntfy server executable');
       const reservation = net.createServer();
       await new Promise(r => reservation.listen(0, '127.0.0.1', r));
@@ -145,15 +159,24 @@ async function main() {
       }
     }
     rewrite(dist);
+    if (callsOnly) {
+      // The copied fixture owns this preload. Placing it before app bundles
+      // guarantees main-world API observation even if a CDP Page domain starts late.
+      const index = path.join(dist, 'index.html');
+      const html = fs.readFileSync(index, 'utf8');
+      if (!/<head(?:\s[^>]*)?>/i.test(html)) throw Error('Fixture HTML has no preload insertion point');
+      fs.writeFileSync(index, html.replace(/<head(?:\s[^>]*)?>/i, head => `${head}<script>${require('./call-acceptance').instrumentationSource}</script>`));
+    }
     staticServer = await serve(dist);
     const base = `http://127.0.0.1:${staticServer.address().port}/`;
     async function client(name) {
       const chrome = await launchChrome(findChrome(), ['--ignore-certificate-errors', '--disable-background-networking', '--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=127.0.0.1;localhost', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']);
+      const browser = {chrome, cdp: null};
+      browsers.push(browser);
+      recordResources();
       const cdp = await connect(chrome.wsUrl);
-      browsers.push({
-        chrome,
-        cdp
-      });
+      browser.cdp = cdp;
+      console.log(`Owned fixture Chrome: pid=${chrome.pid}; profile=${chrome.profile}`);
       const {
         targetId
       } = await cdp.send('Target.createTarget', {
@@ -197,6 +220,10 @@ async function main() {
         }]
       });
       await send('Runtime.enable');
+      await send('Page.enable');
+      if (callsOnly) await send('Page.addScriptToEvaluateOnNewDocument', {
+        source: require('./call-acceptance').instrumentationSource,
+      });
       await send('Page.navigate', {
         url: base
       });
@@ -217,6 +244,7 @@ async function main() {
         }
         throw Error(`UI wait failed: ${expression}`);
       };
+      if (callsOnly) await wait(`!!window.__airchatCallEvidence`);
       const click = async id => {
         await wait(`(()=>{const e=document.querySelector('[data-testid="${id}"]');return e?.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'})()`);
         const hitExpression = `(()=>{const e=document.querySelector('[data-testid="${id}"]');if(!e)return null;e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();const x=r.left+r.width/2,y=r.top+r.height/2;const hit=document.elementFromPoint(x,y);return hit&&(hit===e||e.contains(hit))?{x,y}:null})()`;
@@ -299,6 +327,7 @@ async function main() {
       await self.evaluate(`Array.from(document.querySelectorAll('*')).find(x=>x.childElementCount===0&&x.textContent==='${name}').click()`);
       await sleep(1000);
     }
+    if (callsOnly) { await require('./call-acceptance')(alice, bob); return; }
     if (process.argv.includes('--groups-only')) { await require('./group-acceptance')(alice, bob); return; }
     await alice.evaluate(`document.querySelector('[placeholder="Сообщение"]').focus()`);
     await alice.send('Input.insertText', {
@@ -497,7 +526,7 @@ async function main() {
       chrome,
       cdp
     } of browsers) {
-      cdp.close();
+      cdp?.close();
       await chrome.close();
     }
     for (const socket of sockets) socket.destroy();
@@ -511,15 +540,9 @@ async function main() {
       await new Promise(r => vault.close(r));
     }
     syncDb?.close();
-    if (relay) {
-      relay.kill('SIGTERM');
-      await Promise.race([new Promise(r => relay.once('exit', r)), sleep(2000)]);
-      if (relay.exitCode === null) relay.kill('SIGKILL');
-    }
-    fs.rmSync(dir, {
-      recursive: true,
-      force: true
-    });
+    await stopOwnedProcess(relay);
+    const trashed = trashOwnedTemporaryDirectory(dir);
+    console.log(`Owned backend fixture ${trashed ? `moved to Trash: ${trashed}` : `retained: ${dir}`}`);
   }
 }
 main().then(() => process.exit(0)).catch(e => {
