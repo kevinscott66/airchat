@@ -44,16 +44,30 @@ const offDevices = `window.__airchatCallEvidence.captures.every(r=>!r.stream||r.
 const snapshotExpression = `(async()=>{
   const e=window.__airchatCallEvidence;
   const stats=[];
+  const transports=[];
+  const describeSdp=description=>{
+    if(!description)return null;
+    const lines=description.sdp.split(/\\r?\\n/),media=[];
+    for(const line of lines){if(line.startsWith('m=')){const [kind,port]=line.slice(2).split(' ');media.push({kind,rejected:port==='0',direction:null});}else if(/^a=(sendrecv|sendonly|recvonly|inactive)$/.test(line)&&media.length)media.at(-1).direction=line.slice(2);}
+    const candidates={host:0,srflx:0,relay:0,prflx:0,other:0};
+    for(const line of lines.filter(l=>l.startsWith('a=candidate:'))){const kind=line.match(/ typ (host|srflx|relay|prflx)(?: |$)/)?.[1]||'other';candidates[kind]++;}
+    return {type:description.type,media,candidates,iceCredentials:lines.some(l=>l.startsWith('a=ice-ufrag:')),fingerprint:lines.some(l=>l.startsWith('a=fingerprint:'))};
+  };
   for(const pc of e.pcs){
     if(pc.signalingState==='closed')continue;
-    for(const s of (await pc.getStats()).values())if(s.type==='inbound-rtp'||s.type==='outbound-rtp')stats.push({type:s.type,kind:s.kind||s.mediaType,packets:s.packetsReceived??s.packetsSent??0,bytes:s.bytesReceived??s.bytesSent??0,frames:s.framesDecoded??s.framesEncoded??0});
+    for(const s of (await pc.getStats()).values()){
+      if(s.type==='inbound-rtp'||s.type==='outbound-rtp')stats.push({type:s.type,kind:s.kind||s.mediaType,packets:s.packetsReceived??s.packetsSent??0,bytes:s.bytesReceived??s.bytesSent??0,frames:s.framesDecoded??s.framesEncoded??0});
+      if(s.type==='transport')transports.push({type:s.type,dtlsState:s.dtlsState,iceState:s.iceState});
+      if(s.type==='candidate-pair')transports.push({type:s.type,state:s.state,nominated:s.nominated??false});
+    }
   }
-  return {captures:e.captures.map(r=>({audio:r.audio,video:r.video,tracks:r.stream?.getTracks().map(t=>({kind:t.kind,enabled:t.enabled,state:t.readyState}))??[]})),connections:e.pcs.map(pc=>({state:pc.connectionState,signaling:pc.signalingState,senders:pc.signalingState==='closed'?[]:pc.getSenders().map(s=>({kind:s.track?.kind??null,enabled:s.track?.enabled??false}))})),stats,media:Array.from(document.querySelectorAll('video,audio')).filter(v=>v.srcObject).map(v=>({label:v.getAttribute('aria-label'),muted:v.muted,paused:v.paused,ready:v.readyState,width:v.videoWidth??0,height:v.videoHeight??0,time:v.currentTime,tracks:v.srcObject.getTracks().map(t=>({kind:t.kind,state:t.readyState,enabled:t.enabled}))}))};
+  return {captures:e.captures.map(r=>({audio:r.audio,video:r.video,tracks:r.stream?.getTracks().map(t=>({kind:t.kind,enabled:t.enabled,state:t.readyState}))??[]})),connections:e.pcs.map(pc=>({state:pc.connectionState,signaling:pc.signalingState,ice:pc.iceConnectionState,gathering:pc.iceGatheringState,local:describeSdp(pc.localDescription),remote:describeSdp(pc.remoteDescription),senders:pc.signalingState==='closed'?[]:pc.getSenders().map(s=>({kind:s.track?.kind??null,enabled:s.track?.enabled??false}))})),stats,transports,media:Array.from(document.querySelectorAll('video,audio')).filter(v=>v.srcObject).map(v=>({label:v.getAttribute('aria-label'),muted:v.muted,paused:v.paused,ready:v.readyState,width:v.videoWidth??0,height:v.videoHeight??0,time:v.currentTime,tracks:v.srcObject.getTracks().map(t=>({kind:t.kind,state:t.readyState,enabled:t.enabled}))}))};
 })()`;
 
 async function clickLabel(client, label) {
   const hit = `(()=>{const e=(${labelExpression(label)});if(!e||e.disabled||e.getAttribute('aria-disabled')==='true')return null;e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2,top=document.elementFromPoint(x,y);return top&&(top===e||e.contains(top))?{x,y}:null})()`;
   await client.wait(hit);
+  await client.wait(`(async()=>{const e=(${labelExpression(label)});if(!e)return false;const before=e.getBoundingClientRect();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const after=e.getBoundingClientRect();return ['x','y','width','height'].every(k=>Math.abs(before[k]-after[k])<0.25)})()`);
   const point = await client.evaluate(hit);
   const trace = `(()=>{
     const e=(${labelExpression(label)}),events=[];
@@ -61,12 +75,14 @@ async function clickLabel(client, label) {
     const listener=event=>events.push({type:event.type,trusted:event.isTrusted,prevented:event.defaultPrevented,targetInside:e?.contains(event.target)??false});
     types.forEach(type=>document.addEventListener(type,listener,true));
     const describe=()=>{if(!e)return null;const r=e.getBoundingClientRect(),s=getComputedStyle(e);return {tag:e.tagName,role:e.getAttribute('role'),checked:e.getAttribute('aria-checked'),disabled:e.getAttribute('aria-disabled'),rect:{x:r.x,y:r.y,width:r.width,height:r.height},transform:s.transform,hitStack:document.elementsFromPoint(${point.x},${point.y}).slice(0,6).map(n=>({tag:n.tagName,role:n.getAttribute('role'),target:n===e,inside:e.contains(n)}))}};
-    const before=describe();
-    window.__airchatCallClickTrace=()=>{types.forEach(type=>document.removeEventListener(type,listener,true));return {before,after:describe(),events}};
+    const before=describe(),capturesBefore=window.__airchatCallEvidence.captures.length;
+    window.__airchatCallClickTrace=()=>{types.forEach(type=>document.removeEventListener(type,listener,true));return {before,after:describe(),events,capturesBefore,capturesAfter:window.__airchatCallEvidence.captures.length}};
   })()`;
   await client.evaluate(trace);
-  await client.send('Input.dispatchMouseEvent', {type: 'mousePressed', button: 'left', clickCount: 1, ...point});
-  await client.send('Input.dispatchMouseEvent', {type: 'mouseReleased', button: 'left', clickCount: 1, ...point});
+  await client.send('Input.dispatchMouseEvent', {type: 'mouseMoved', buttons: 0, ...point});
+  await client.send('Input.dispatchMouseEvent', {type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, ...point});
+  await sleep(50);
+  await client.send('Input.dispatchMouseEvent', {type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, ...point});
   const state = await client.evaluate(`window.__airchatCallClickTrace()`);
   const directory = process.env.AIRCHAT_E2E_CALL_EVIDENCE;
   if (directory) fs.writeFileSync(path.join(directory, `click-${String(++clickSequence).padStart(3, '0')}.json`), JSON.stringify({label, point, ...state}, null, 2), {mode: 0o600});
@@ -136,7 +152,7 @@ async function prepareAndJoin(alice, bob, video) {
   for (const client of [alice, bob]) {
     await client.wait(hasLabel('Включить микрофон'));
     if (video) await client.wait(hasLabel('Включить камеру'));
-    await client.wait(`window.__airchatCallEvidence.pcs.some(pc=>pc.connectionState==='connected')`);
+    await client.wait(`window.__airchatCallEvidence.pcs.some(pc=>pc.signalingState==='stable'&&pc.getTransceivers().some(t=>t.receiver.track.kind==='audio'))`);
   }
   const joined = await Promise.all([alice.evaluate(snapshotExpression), bob.evaluate(snapshotExpression)]);
   if (!joined.every((state, index) => state.captures.length === before[index].captures.length)) throw Error('Joining OFF/OFF acquired devices');
@@ -160,6 +176,8 @@ async function callAcceptance(alice, bob) {
       fs.writeFileSync(path.join(directory, `prejoin-${name}.png`), Buffer.from(screenshot.data, 'base64'), {mode: 0o600});
     }
     await client.send('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: false});
+    await client.wait('innerWidth===390&&innerHeight===844');
+    await client.evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))`);
   }
   try {
     for (const client of [alice, bob]) {

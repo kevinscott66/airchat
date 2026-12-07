@@ -55,14 +55,23 @@ storage, recovery words, keys and SDP.
 The scenario checks OFF/OFF preparation without capture/PC creation, local preview
 and cancellation, one-camera flip visibility, two-way voice/video RTP and playback,
 changing decoded video pixels, camera OFF/ON/pending cancellation and hangup.
-The latest bounded run of export 4.32.1101 passed account/session/contact setup,
-OFF/OFF accessibility/default-capture checks and responsive prejoin screenshots
-at 390×640, 1280×900 and 700×400. It then stopped because a physical click on the
-camera toggle did not change its state. Both browsers still had zero captures and
-zero peer connections. A missed/cancelled click during viewport reflow has not
-been distinguished from an application event defect; the next diagnostic records
-the target hit stack and trusted pointer/click events. Do not bypass physical
-activation with DOM `.click()` or claim the later RTP/video scenarios passed.
+The latest bounded diagnostic of export 4.32.1101 passed account/session/contact
+setup, OFF/OFF accessibility/default-capture checks, explicit preview capture and
+cancel, and hidden flip for one camera. Responsive prejoin screenshots were
+inspected at 390×640, 1280×900 and 700×400. The physical click helper waits for
+stable layout after viewport changes and sends mouse movement, pressed buttons,
+a 50ms hold and release; trusted event traces confirmed camera capture began.
+An earlier click failure did not reproduce under this protocol.
+
+Both peers then completed signed voice offer/answer negotiation with devices OFF,
+and both audio-only playback sinks were mounted, unmuted and playing. The run
+stopped at an overly strict harness wait for ICE connection before enabling the
+microphones: both connections remained `new` under host-only fixture networking,
+with no media packets. This does not establish a production network defect. The
+scenario now permits explicit microphone enable after stable negotiation and
+checks connection/RTP through increasing packets afterwards; safe SDP/ICE/DTLS
+summaries are included in failure evidence. That follow-up is pending. Do not
+bypass physical activation with DOM `.click()` or claim two-way RTP/video passed.
 This mode is not a required CI gate until the complete scenario passes. Chrome
 fake-device results do not establish native capture, acoustic quality or external
 network traversal.
