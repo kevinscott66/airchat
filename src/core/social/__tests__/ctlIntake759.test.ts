@@ -51,7 +51,7 @@ jest.mock('../sendGate', () => ({
 }));
 
 jest.mock('../../identity/verification', () => ({
-  badgeFor: async () => null,
+  readGrant: async () => null,
 }));
 
 jest.mock('../../identity/profileManager', () => ({

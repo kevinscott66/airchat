@@ -1,5 +1,6 @@
+import { Buffer } from 'buffer';
 import * as FileSystem from 'expo-file-system/legacy';
-import { bundledOpenFluxDocument } from './openFluxDocument';
+import { bundledOpenFluxDocument, previousBundledOpenFluxDocuments } from './openFluxDocument';
 import { defaultBypassFlags } from './transport/bypass/defaults';
 import type { BypassFeatureFlags } from './transport/bypass/types';
 import { resolveIpfsLoopbackForAndroid } from './transport/ipfs/resolveLoopback';
@@ -202,7 +203,12 @@ export type AppConfig = {
     /** Поднимать при запуске. По умолчанию да — ради сетей с белым списком. */
     autoStart: boolean;
     /** Транспорт ядра OpenFlux. Пока поддержан только документ Яндекса. */
-    transport: 'yandex';
+    transport: 'yandex' | 'official';
+    /** Device-local node profile or official openflux:// link. Never logged. */
+    profileJSON?: string;
+    /** Separate device-local reserves; the legacy profile remains intact. */
+    additionalProfiles?: Partial<Record<'boards' | 'max', string>>;
+    selectedProfile?: 'legacy' | 'boards' | 'max';
     /** Ссылка на документ. Пустая — туннеля в сборке нет (см. выше). */
     docUrl: string;
     /** Локальный SOCKS5. 0 — пусть ядро само займёт свободный порт. */
@@ -532,8 +538,19 @@ function normalizeEndpoints(cfg: AppConfig): AppConfig {
  * каждом из них шаг подстановки писался заново — то есть забыть его было
  * можно. Теперь забыть нельзя: собирать конфиг больше нечем.
  */
+/** Exact factory-default migration only; no URL normalization or custom-document inference.
+ * Loads remain read-only. Every restart applies the same rule, and the next
+ * explicit save persists it through the existing recoverable file replacement.
+ */
+function migrateFactoryOpenFluxDocument<T extends Partial<AppConfig>>(cfg: T): T {
+  const current = bundledOpenFluxDocument();
+  const previous = cfg.openflux?.docUrl;
+  if (!current || !previous || previous === current || !previousBundledOpenFluxDocuments().includes(previous)) return cfg;
+  return { ...cfg, openflux: { ...cfg.openflux, docUrl: current } };
+}
+
 function finalizeConfig(cfg: AppConfig): AppConfig {
-  return patchIpfsUrlsForAndroid(normalizeEndpoints(cfg));
+  return patchIpfsUrlsForAndroid(normalizeEndpoints(migrateFactoryOpenFluxDocument(cfg)));
 }
 
 /**
@@ -793,10 +810,15 @@ export async function saveConfigOverride(patch: Partial<AppConfig>): Promise<App
       'Не удалось прочитать текущие настройки. Изменение не сохранено, прежние настройки целы',
     );
   }
-  const mergedOverride = deepMerge(
+  const mergedOverride = migrateFactoryOpenFluxDocument(deepMerge(
     existingOverride as Record<string, unknown>,
     patch as Record<string, unknown>,
-  ) as Partial<AppConfig>;
+  ) as Partial<AppConfig>);
+
+  const serializedOverride = JSON.stringify(mergedOverride, null, 2);
+  if (Buffer.byteLength(serializedOverride, 'utf8') > 256 * 1024) {
+    throw new Error('Настройки слишком большие. Сократите профиль OpenFlux; прежние настройки сохранены');
+  }
 
   // v4.32.729: запись через временный файл. Прямая перезапись открывала файл
   // на усечение до того, как новое содержимое оказывалось на диске, и обрыв
@@ -807,7 +829,7 @@ export async function saveConfigOverride(patch: Partial<AppConfig>): Promise<App
   const previous = documentConfigOverridePreviousUri();
   let movedAside = false;
   try {
-    await FileSystem.writeAsStringAsync(temporary, JSON.stringify(mergedOverride, null, 2));
+    await FileSystem.writeAsStringAsync(temporary, serializedOverride);
     // v4.32.967: прежний файл отодвигаем, а не удаляем. Прежде здесь стояло
     // `deleteAsync(uri)` перед переносом — и между двумя строками на диске не
     // оставалось ни одной копии настроек. Отказ переноса (место кончилось,

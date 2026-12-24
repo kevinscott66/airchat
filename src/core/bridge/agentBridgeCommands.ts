@@ -39,6 +39,7 @@ import { restartInternetTransport } from '../transport/internet/restartInternetT
 import {
   getOpenFluxRunning,
   getOpenFluxSocksAddr,
+  openFluxProfile,
   retryOpenFlux,
   stopOpenFlux,
   type OpenFluxUiStatus,
@@ -110,6 +111,8 @@ export type ConfigSection = (typeof CONFIG_SECTIONS)[number];
  */
 const SECRET_FIELDS: ReadonlyArray<{ section: ConfigSection; field: string }> = [
   { section: 'openflux', field: 'docUrl' },
+  { section: 'openflux', field: 'profileJSON' },
+  { section: 'openflux', field: 'additionalProfiles' },
 ];
 
 /** Что стоит в ответе вместо значения ключа: факт наличия без самого ключа. */
@@ -167,7 +170,7 @@ async function openFluxState(cfg: AppConfig): Promise<{
   socks: string | null;
 }> {
   if (!OPENFLUX_AVAILABLE) return { state: 'unsupported', socks: null };
-  if (!cfg.openflux?.docUrl?.trim()) return { state: 'unconfigured', socks: null };
+  if (!openFluxProfile(cfg)) return { state: 'unconfigured', socks: null };
   const running = await getOpenFluxRunning();
   // v4.32.1058: `null` — ядро не ответило. Раньше это уезжало как `off`.
   if (running === null) return { state: 'unknown', socks: null };
@@ -191,11 +194,11 @@ async function cmdOpenFluxEnable(): Promise<BridgeReply> {
       'На этой платформе нет ядра OpenFlux: включать нечего.',
     );
   }
-  if (!before.openflux?.docUrl?.trim()) {
+  if (!openFluxProfile(before)) {
     return fail(
       'openflux.enable',
       'unconfigured',
-      'В этой сборке нет ссылки на документ: туннель вести некуда.',
+      'Не настроен выбранный канал OpenFlux: нужен документ или профиль ноды.',
     );
   }
   // `retryOpenFlux` гасит туннель перед каждой попыткой. Значит, у команды
@@ -242,7 +245,7 @@ function openFluxEnableFailure(status: BridgeOpenFluxState, cfg: AppConfig): str
   // тот отвечает состоянием попытки, а не чтением. Ветка стоит ради полноты
   // разбора — молчаливое падение в текст про попытки было бы враньём.
   if (status === 'unknown') return 'Состояние ядра OpenFlux прочитать не удалось.';
-  if (status === 'unconfigured') return 'В этой сборке нет ссылки на документ: туннель вести некуда.';
+  if (status === 'unconfigured') return 'Не настроен выбранный канал OpenFlux: нужен документ или профиль ноды.';
   if (status === 'off') {
     // `retryOpenFlux` отвечает `off` ровно на выключенный в конфиге туннель —
     // то есть запись решения не легла, и поднимать никто не пробовал.
@@ -301,7 +304,9 @@ function pickSections(cfg: AppConfig): Record<string, unknown> {
     const value = out[section];
     if (!value || typeof value !== 'object') continue;
     const copy = { ...(value as Record<string, unknown>) };
-    if (typeof copy[field] === 'string' && copy[field] !== '') copy[field] = SECRET_PLACEHOLDER;
+    // Both the legacy string and named-profile map contain node credentials.
+    // Redact the entire value; never traverse or echo unknown nested fields.
+    if (copy[field] !== undefined && copy[field] !== null && copy[field] !== '') copy[field] = SECRET_PLACEHOLDER;
     out[section] = copy;
   }
   return out;

@@ -74,6 +74,7 @@ typedef NSString *_Nullable (^AirChatOpenFluxSocksEndpointProvider)(void);
  */
 __BEGIN_DECLS
 void AirChatOpenFluxInstallWebSocketProvider(AirChatOpenFluxSocksEndpointProvider provider);
+void AirChatOpenFluxRunWebSocketAcceptance(NSString *endpoint, NSString *topic, void (^completion)(NSDictionary *));
 __END_DECLS
 
 NS_ASSUME_NONNULL_END

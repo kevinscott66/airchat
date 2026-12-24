@@ -223,7 +223,7 @@ describe('правило занятости линии записано один
     const from = SRC.indexOf('export async function initiateCall(');
     expect(from).toBeGreaterThan(0);
     const body = SRC.slice(from, SRC.indexOf('\n  clearRemoteStream();', from));
-    const perms = body.indexOf('const permsOk = await ensureCallPermissions(isVideo);');
+    const perms = body.indexOf('const permsOk = await ensureCallPermissions(selectedMedia);');
     const late = body.indexOf("log.warn('call_already_active_late'");
     const write = body.indexOf('currentCall = {');
     expect(perms).toBeGreaterThan(0);
@@ -237,7 +237,7 @@ describe('правило занятости линии записано один
     const from = SRC.indexOf('export async function initiateCall(');
     const body = SRC.slice(from, SRC.indexOf('\n  clearRemoteStream();', from));
     const cancel = body.indexOf('clearTimeout(endedResetTimer);');
-    expect(cancel).toBeGreaterThan(body.indexOf('const permsOk = await ensureCallPermissions(isVideo);'));
+    expect(cancel).toBeGreaterThan(body.indexOf('const permsOk = await ensureCallPermissions(selectedMedia);'));
     expect(cancel).toBeLessThan(body.indexOf('currentCall = {'));
   });
 });

@@ -74,6 +74,7 @@ jest.mock('../usernameRegistry', () => ({
 jest.mock('../../storage/local', () => ({
   deleteProfileDataFromLocalDb: jest.fn(async () => mockStep('localDb')),
   kvSet: jest.fn(async () => undefined),
+  kvGetSecret: jest.fn(async () => null),
 }));
 jest.mock('../../social/composeDraft', () => ({
   deleteLegacyComposeDraft: jest.fn(async () => mockStep('composeDraft')),
@@ -264,4 +265,64 @@ describe('форма исходников', () => {
     expect(sel).toContain("result.leftovers.includes('row')");
     expect(sel).toContain("reason === 'switch_failed'");
   });
+});
+
+
+describe('restored registration date', () => {
+  const earlier = Date.UTC(2026, 8, 5);
+  const newer = Date.UTC(2026, 11, 3);
+  async function datedBoot(): Promise<void> {
+    await profileManager.clearForWalletWipe();
+    const state = JSON.parse(GOOD);
+    state.profiles[0].createdAt = newer;
+    secure.__store[STATE_KEY] = JSON.stringify(state);
+    await profileManager.init();
+  }
+  it('persists the original date and displays it after a cold restore', async () => {
+    await datedBoot();
+    expect(await profileManager.restoreCreationDate(1, earlier)).toBe(true);
+    expect(profileManager.getActiveProfile()?.createdAt).toBe(earlier);
+    const saved = secure.__store[STATE_KEY];
+    await profileManager.clearForWalletWipe();
+    secure.__store[STATE_KEY] = saved;
+    await profileManager.init();
+    expect(profileManager.getActiveProfile()?.createdAt).toBe(earlier);
+  });
+  it('does not replace an older date with a later sync value or touch another profile', async () => {
+    await datedBoot();
+    await profileManager.restoreCreationDate(1, earlier);
+    await profileManager.restoreCreationDate(1, newer);
+    expect(profileManager.getAllProfiles().find((x) => x.id === 1)?.createdAt).toBe(earlier);
+    expect(profileManager.getAllProfiles().find((x) => x.id === 2)?.createdAt).toBe(3);
+  });
+  it('rejects invalid dates and missing profiles', async () => {
+    await datedBoot();
+    for (const date of [0, NaN, Date.now() + 60_000, 1.5]) {
+      expect(await profileManager.restoreCreationDate(1, date)).toBe(false);
+    }
+    expect(await profileManager.restoreCreationDate(999, earlier)).toBe(false);
+    expect(profileManager.getActiveProfile()?.createdAt).toBe(newer);
+  });
+  it('keeps the previous date if the protected registry cannot be saved', async () => {
+    await datedBoot();
+    secure.__setStateFail(true);
+    await expect(profileManager.restoreCreationDate(1, earlier)).rejects.toThrow();
+    expect(profileManager.getActiveProfile()?.createdAt).toBe(newer);
+  });
+});
+
+
+it('retains the original incomplete registry when synced date metadata is older', async () => {
+  await profileManager.clearForWalletWipe();
+  const state = JSON.parse(GOOD);
+  state.profiles[0].createdAt = Date.UTC(2026, 11, 3);
+  state.profiles[1].derivationIndex = -1;
+  const original = JSON.stringify(state);
+  secure.__store[STATE_KEY] = original;
+  const local = jest.requireMock('../../storage/local') as { kvGetSecret: jest.Mock };
+  local.kvGetSecret.mockResolvedValueOnce(String(Date.UTC(2026, 8, 5)));
+  await profileManager.init();
+  expect(secure.__store[STATE_KEY]).toBe(original);
+  expect(await profileManager.restoreCreationDate(1, Date.UTC(2026, 8, 5))).toBe(false);
+  expect(secure.__store[STATE_KEY]).toBe(original);
 });

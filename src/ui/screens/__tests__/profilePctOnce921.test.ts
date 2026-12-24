@@ -51,8 +51,8 @@ const codeOnly = (source: string): string =>
 const CODE = codeOnly(SCREEN);
 
 const EMPTY = { name: '', bio: '', avatar: false, handle: '', status: '', pronouns: '', links: '' };
-/** Шесть полей из семи — всё, кроме ссылок. */
-const SIX = { name: 'Ким', bio: 'о себе', avatar: true, handle: 'kim', status: '💬 тут', pronouns: 'они', links: '' };
+/** Пять редактируемых полей из шести; местоимения сохранены лишь для совместимости. */
+const FIVE = { name: 'Ким', bio: 'о себе', avatar: true, handle: 'kim', status: '💬 тут', pronouns: 'они', links: '' };
 
 describe('ПРОВЕРКА НЕ ПУСТАЯ', () => {
   it('оба исходника прочитались', () => {
@@ -60,10 +60,15 @@ describe('ПРОВЕРКА НЕ ПУСТАЯ', () => {
     expect(MODAL.length).toBeGreaterThan(5_000);
   });
 
-  it('полей ровно семь, и это видно по шагу счёта', () => {
+  it('редактируемых полей ровно шесть, и это видно по шагу счёта', () => {
     expect(profileCompletionPct(EMPTY)).toBe(0);
-    expect(profileCompletionPct(SIX)).toBe(86);
-    expect(profileCompletionPct({ ...SIX, links: 'example.org' })).toBe(100);
+    expect(profileCompletionPct(FIVE)).toBe(83);
+    expect(profileCompletionPct({ ...FIVE, links: 'example.org' })).toBe(100);
+  });
+
+  it('сохранённые местоимения не меняют долю редактируемого профиля', () => {
+    expect(profileCompletionPct({ ...EMPTY, pronouns: 'они' })).toBe(0);
+    expect(profileCompletionPct({ ...FIVE, pronouns: '' })).toBe(83);
   });
 
   it('расхождение было настоящим, а не выдуманным', () => {
@@ -71,9 +76,9 @@ describe('ПРОВЕРКА НЕ ПУСТАЯ', () => {
     const blank = '   ';
     const screenSaidFilled = !!(blank || '' || '');
     expect(screenSaidFilled).toBe(true);
-    expect(profileCompletionPct({ ...SIX, links: blank })).toBe(86);
-    // Те же данные: экран насчитал бы седьмое поле, общий счёт — нет.
-    expect(profileCompletionPct({ ...SIX, links: 'example.org' })).toBe(100);
+    expect(profileCompletionPct({ ...FIVE, links: blank })).toBe(83);
+    // Те же данные: прежняя проверка насчитала бы ссылки, общий счёт — нет.
+    expect(profileCompletionPct({ ...FIVE, links: 'example.org' })).toBe(100);
   });
 });
 
@@ -90,7 +95,7 @@ describe('счёт один на экран и редактор', () => {
     expect(CODE).not.toContain('Math.round((fields.filter(Boolean).length / fields.length) * 100)');
   });
 
-  it('экран отдаёт счёту все семь своих полей', () => {
+  it('экран отдаёт счёту все шесть полей и сохранённые местоимения', () => {
     const at = CODE.indexOf('profileCompletionPct({');
     expect(at).toBeGreaterThan(-1);
     const call = CODE.slice(at, CODE.indexOf('})', at));
@@ -120,13 +125,13 @@ describe('до правки было верно и осталось верно',
   it('общий счёт и до правки отвечал про пробелы правильно', () => {
     // Он и не ошибался — ошибался экран, который его не звал. Проверка стоит
     // ради того, что правка не должна была тронуть, и верна с обеих сторон.
-    expect(profileCompletionPct({ ...SIX, links: '   ' })).toBe(86);
-    expect(profileCompletionPct({ ...SIX, links: '\n\t' })).toBe(86);
+    expect(profileCompletionPct({ ...FIVE, links: '   ' })).toBe(83);
+    expect(profileCompletionPct({ ...FIVE, links: '\n\t' })).toBe(83);
   });
 
-  it('сам общий счёт не менялся', () => {
+  it('пустые поля не засчитываются, одно из шести даёт 17 процентов', () => {
     expect(profileCompletionPct(EMPTY)).toBe(0);
     expect(profileCompletionPct({ ...EMPTY, name: '  ', bio: '\n' })).toBe(0);
-    expect(profileCompletionPct({ ...EMPTY, avatar: true })).toBe(14);
+    expect(profileCompletionPct({ ...EMPTY, avatar: true })).toBe(17);
   });
 });

@@ -199,7 +199,7 @@ describe('страница, которую ставят на домашний э
     expect(sizes).toContain('192x192');
     expect(sizes).toContain('512x512');
     for (const icon of manifest.icons as { src: string }[]) {
-      expect(fs.existsSync(path.join(ROOT, 'public', icon.src.replace(/^\//, '')))).toBe(true);
+      expect(fs.existsSync(path.join(ROOT, 'public', new URL(icon.src, 'https://airchat.invalid').pathname.replace(/^\//, '')))).toBe(true);
     }
   });
 

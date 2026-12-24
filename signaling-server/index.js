@@ -16,6 +16,7 @@ const {
   clientAddressFrom,
 } = require('./wire');
 const { createPushRoutes } = require('./push');
+const { createTurnCredentials } = require('./turn');
 
 const MAX_PAYLOAD_BYTES = 128 * 1024;
 const MAX_ROOM_ID_LENGTH = 256;
@@ -182,6 +183,7 @@ function createSignalingServer(options = {}) {
   const maxConnections = options.maxConnections ?? MAX_CONNECTIONS;
   const maxConnectionsPerIp = options.maxConnectionsPerIp ?? MAX_CONNECTIONS_PER_IP;
   const registrationTimeoutMs = options.registrationTimeoutMs ?? REGISTRATION_TIMEOUT_MS;
+  const turn = createTurnCredentials({ env: options.env ?? process.env, log: options.log ?? logEvent, now: options.turnNow });
   const push = options.push
     ?? createPushRoutes({ env: options.env, log: options.log ?? logEvent });
   /**
@@ -536,7 +538,15 @@ function createSignalingServer(options = {}) {
         socket.data.registrationTimer = null;
         peers.set(value.peerId, registration);
         socket.emit('registered', { roomId: value.roomId, peerId: value.peerId });
-        if (typeof ack === 'function') ack({ ok: true, roomId: value.roomId, peerId: value.peerId });
+        if (typeof ack === 'function') {
+          const response = { ok: true, roomId: value.roomId, peerId: value.peerId };
+          if (turn.enabled) {
+            response.capabilities = { iceServers: 1 };
+            const result = turn.getLease(value.peerId, address, socket.data);
+            if (result.ok) response.iceServers = result.iceServers;
+          }
+          ack(response);
+        }
         // Первым делом после регистрации — то, что человек пропустил, пока
         // его не было. Журнал живёт до подтверждённой доставки.
         const missed = readMissedCalls(value.peerId);
@@ -561,6 +571,16 @@ function createSignalingServer(options = {}) {
           });
         }
       }, false, ack);
+    });
+
+    // Older/disabled servers have no event or advertised capability. A client
+    // must discover support from register ACK before requesting a fresh lease.
+    if (turn.enabled) socket.on('ice-servers', (payload, ack) => {
+      route(socket, 'ice-servers', payload,
+        (value) => hasExactKeys(value, []) && Object.getPrototypeOf(value) === Object.prototype, (registration) => {
+        if (typeof ack !== 'function') return;
+        ack(turn.getLease(registration.peerId, address, socket.data));
+      }, true, ack);
     });
 
     socket.on('offer', (payload) => {

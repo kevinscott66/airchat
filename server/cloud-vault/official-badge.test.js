@@ -57,7 +57,7 @@ test('доверенный список ключей совпадает с кл�
     path.join(__dirname, '..', '..', 'src', 'core', 'identity', 'officialKeys.ts'),
     'utf8',
   );
-  const block = source.slice(source.indexOf('OFFICIAL_VERIFIER_KEYS'));
+  const block = source;
   const clientKeys = [...block.matchAll(/'([A-Za-z0-9+/=]{40,})'/g)].map((m) => m[1]);
   assert.ok(clientKeys.length > 0, 'client keys parsed');
   assert.deepEqual(clientKeys, [...OFFICIAL_VERIFIER_KEYS]);

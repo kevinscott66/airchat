@@ -60,6 +60,8 @@ const mockGetUserMedia = jest.fn(async () => mockLocalStream);
 class MockPeerConnection {
   ontrack: ((event: { streams?: unknown[] }) => void) | null = null;
   onicecandidate: ((event: { candidate: null }) => void) | null = null;
+  oniceconnectionstatechange: (() => void) | null = null;
+  iceConnectionState = 'new';
   remoteDescription: unknown = null;
   addTrack = jest.fn();
   close = jest.fn();
@@ -386,6 +388,11 @@ describe('поведение сервиса звонков', () => {
     await receiveOffer();
     await expect(acceptCall()).resolves.toBe(true);
     expect(getCurrentCall()?.state).toBe('connected');
+
+    const connectedPc = mockPeerConnections.at(-1)!;
+    connectedPc.iceConnectionState = 'connected';
+    connectedPc.oniceconnectionstatechange?.();
+    expect(getCurrentCall()?.connectedAt).not.toBeNull();
 
     await jest.advanceTimersByTimeAsync(INCOMING_RINGING_TIMEOUT_MS * 2);
 

@@ -116,6 +116,7 @@ describe('контакты: отказ чтения, сканер', () => {
   it('сорванное чтение не рисуется как пустая записная книжка', () => {
     expect(hasSequence(contacts, [
       'const detailed = await listContactsReadDetailed();',
+      'if (profileManager.getActiveIdentity()?.myPubB64 !== myPubB64) return;',
       'const read = detailed?.contacts ?? null;',
       'if (!shouldApplyRows(read)) {',
       // v4.32.1089: всплывашка беду называла, но экран под ней оставался

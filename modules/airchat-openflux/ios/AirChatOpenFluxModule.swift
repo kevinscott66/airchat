@@ -12,6 +12,8 @@
 // посмотреть на ProxySelector и быть уверенным, что трафик пошёл в прокси, а
 // здесь это надо доказывать.
 import ExpoModulesCore
+import Foundation
+import Network
 
 /// Ядра нет в сборке или iOS слишком старая — не ошибка, а состояние.
 internal final class OpenFluxUnavailableException: Exception, @unchecked Sendable {
@@ -44,6 +46,13 @@ struct OpenFluxStartOptions: Record {
 }
 
 public class AirChatOpenFluxModule: Module {
+#if AIRCHAT_OWNER_ACCEPTANCE
+  public static func runIsolatedOwnerAcceptance() {
+    guard ProcessInfo.processInfo.arguments.contains("--airchat-openflux-isolated") else { return }
+    OpenFluxRouting.shared.prepare()
+    OpenFluxOwnerAcceptance.scheduleIfRequested()
+  }
+#endif
   public func definition() -> ModuleDefinition {
     Name("AirChatOpenFlux")
 
@@ -53,6 +62,9 @@ public class AirChatOpenFluxModule: Module {
     // слоя до перезапуска приложения. Подробности в OpenFluxRouting.
     OnCreate {
       OpenFluxRouting.shared.prepare()
+#if AIRCHAT_OWNER_ACCEPTANCE
+      OpenFluxOwnerAcceptance.scheduleIfRequested()
+#endif
     }
 
     AsyncFunction("isSupported") {
@@ -64,6 +76,18 @@ public class AirChatOpenFluxModule: Module {
     // ответа Яндекса) и на главном потоке заморозил бы интерфейс.
     AsyncFunction("start") { (options: OpenFluxStartOptions) -> String in
       try self.startTunnel(options)
+    }
+
+    AsyncFunction("verifyHTTPS") { () async -> Bool in
+      guard #available(iOS 17.0, *), let addr = OpenFluxCore.currentAddr(), let port = NWEndpoint.Port(rawValue: addr.port) else { return false }
+      let config = URLSessionConfiguration.ephemeral
+      var proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: NWEndpoint.Host(addr.host), port: port)); proxy.allowFailover = false
+      config.proxyConfigurations = [proxy]; config.timeoutIntervalForRequest = 15; config.timeoutIntervalForResource = 20
+      let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+      do {
+        let (data, response) = try await session.data(from: URL(string: "https://www.cloudflare.com/cdn-cgi/trace")!)
+        return (response as? HTTPURLResponse)?.statusCode == 200 && data.count < 8192 && String(data: data, encoding: .utf8)?.contains("ip=") == true
+      } catch { return false }
     }
 
     AsyncFunction("authorizeSession") { (document: String, renew: Bool) async -> Bool in

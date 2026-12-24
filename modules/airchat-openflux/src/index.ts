@@ -1,7 +1,7 @@
 /**
  * OpenFlux — туннель через документ Яндекса (v4.32.724).
  *
- * Ядро — сборка github.com/.../OpenFlux (Go) под Android и iOS: оно держит
+ * Ядро — сборка github.com/p1neappleXpress/OpenFlux (Go) под Android и iOS: оно держит
  * переписку с документом и кладёт на loopback обычный SOCKS5. Модуль поднимает
  * ядро, отдаёт адрес этого SOCKS5 и уводит в него сетевой стек приложения.
  *
@@ -28,9 +28,9 @@
 import { requireOptionalNativeModule } from 'expo-modules-core';
 
 export type OpenFluxStartOptions = {
-  /** Транспорт ядра. Сейчас поддержан только 'yandex'. */
+  /** Транспорт ядра. 'yandex' сохраняет текущую сессию; 'official' принимает профиль ноды. */
   transport: string;
-  /** Ссылка на документ Яндекса (старый редактор, доступ на запись). */
+  /** Ссылка на документ; для official — JSON или openflux:// профиль. */
   docUrl: string;
   /** Где повесить локальный SOCKS5. Порт 0 — ядро займёт свободный. */
   socksAddr: string;
@@ -39,6 +39,8 @@ export type OpenFluxStartOptions = {
 };
 
 export type AirChatOpenFluxNative = {
+  /** Strict HTTPS preflight through the core SOCKS; no direct fallback. */
+  verifyHTTPS?: () => Promise<boolean>;
   authorizeSession?: (document: string, renew: boolean) => Promise<boolean>;
   isSupported: () => Promise<boolean>;
   /**

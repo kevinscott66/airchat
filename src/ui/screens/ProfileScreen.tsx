@@ -15,7 +15,7 @@ import {
 import { AppPressable } from '../components/AppPressable';
 import { AppModal as Modal } from '../components/AppModal';
 import * as ImagePicker from 'expo-image-picker';
-import { Ionicons } from '@expo/vector-icons';
+import { FontAwesome6, Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import Constants from 'expo-constants';
 import { BrandedQr } from '../components/BrandedQr';
@@ -56,7 +56,7 @@ import { normalizeOwnBio } from '../../core/social/profileEnvelope';
 import { ownAvatarUri, saveOwnAvatar } from '../../core/identity/ownAvatar';
 import { refreshAvatarTable } from '../../core/social/avatarRegistry';
 import { broadcastMyProfile, markProfileChanged } from '../../core/social/profileSync';
-import { VerifiedMark } from '../components/VerifiedMark';
+import { VerifiedMark, useVerificationAlive } from '../components/VerifiedMark';
 import { GlassSurface } from '../components/GlassSurface';
 import { ProfileEditModal } from '../components/modals/profile/ProfileEditModal';
 import { profileCompletionPct } from '../components/modals/profile/ownProfileEditModel';
@@ -67,7 +67,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WallpaperBackground } from '../components/WallpaperBackground';
 import { defaultWallpaper, feedGround } from '../wallpapers';
 import { showError, showSuccess } from '../components/userFeedback';
-import { accentOnFill, avatarShape, BRAND_X, font, glass, inkOn, primaryInk, QR_CODE, radius, scrim, spacing, TOUCH_TARGET_MIN, withAlpha, type AppColors } from '../theme';
+import { avatarShape, font, glass, inkOn, primaryInk, QR_CODE, radius, scrim, spacing, TOUCH_TARGET_MIN, withAlpha, type AppColors } from '../theme';
 import { useTheme, useScaledFont } from '../ThemeContext';
 import { useTabBarInset } from '../TabBarInset';
 import { safeExternalUrl } from '../../core/net/externalLink';
@@ -211,6 +211,9 @@ function ProfileScreenImpl({
    * аккаунта: иначе галочка означала бы «человек это набрал».
    */
   const [twitterVerified, setTwitterVerified] = useState(false);
+  const [twitterVerificationExpires, setTwitterVerificationExpires] = useState<number | undefined>();
+  const [twitterServerVerified, setTwitterServerVerified] = useState(false);
+  const twitterVerificationAlive = useVerificationAlive(twitterVerificationExpires);
   const [githubVerified, setGithubVerified] = useState(false);
   // Account age
   const [accountCreatedAt, setAccountCreatedAt] = useState<number | null>(null);
@@ -334,7 +337,9 @@ function ProfileScreenImpl({
         setWebsite(savedWebsite ?? '');
         setTwitterHandle(savedTwitter ?? '');
         setGithubHandle(savedGithub ?? '');
-        setTwitterVerified(!!savedTwitterProof);
+        setTwitterVerified(!!savedTwitterProof && (savedTwitterProof.source !== 'airchat' || (savedTwitterProof.h?.toLowerCase() === savedTwitter?.toLowerCase() && (savedTwitterProof.expiresAt ?? 0) > Date.now())));
+        setTwitterVerificationExpires(savedTwitterProof?.expiresAt);
+        setTwitterServerVerified(savedTwitterProof?.source === 'airchat');
         setGithubVerified(!!savedGithubProof);
       }
       // Дата заведения аккаунта — записывается при первом запуске.
@@ -605,14 +610,9 @@ function ProfileScreenImpl({
                 переименовавшийся аккаунт контакты видят без неё, и он должен
                 видеть себя так же — иначе он об этом не узнает. */}
             {badge && badge.username === handle ? (
-              <VerifiedMark size={15} label="Официальный аккаунт" />
+              <VerifiedMark size={15} expiresAt={badge?.expiresAt} label="Официальный аккаунт" />
             ) : null}
           </View>
-          {pronouns ? (
-            <Text style={{ color: colors.textSecondary, fontSize: scaleFont(13), marginTop: 4 }}>
-              {pronouns}
-            </Text>
-          ) : null}
 
           {/* v4.32.914: было «Ваш адрес для связи». Пустой список контактов
               на соседнем экране говорит буквально: «попросите друга открыть
@@ -682,26 +682,21 @@ function ProfileScreenImpl({
           <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 8, gap: 10 }}>
             <Ionicons name="link-outline" size={18} color={colors.textMuted} />
             <View style={{ flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              {/* Поле сайта заполняет сам владелец профиля, поэтому здесь
-                  допускается адрес без схемы — «example.com». Всё остальное
-                  правило то же, что и для чужих ссылок (v4.32.420). */}
               {website ? (
-                <AppPressable onPress={() => openTypedExternal(website, 'profile_site')}>
+                <AppPressable accessibilityRole="link" onPress={() => openTypedExternal(website, 'profile_site')}>
                   <Text style={{ color: colors.accent, fontSize: scaleFont(13) }} numberOfLines={1}>{website.replace(/^https?:\/\//, '')}</Text>
                 </AppPressable>
               ) : null}
               {twitterHandle && /^[A-Za-z0-9_]{1,15}$/.test(twitterHandle) ? (
-                // v4.32.183 (Round-13 #10): enforce Twitter handle charset to avoid
-                // open-redirect via `foo/../../evil`.
                 <AppPressable
                   accessibilityRole="link"
-                  onPress={() => openExternal(`https://twitter.com/${twitterHandle}`, 'profile_twitter')}
+                  accessibilityLabel={`X: @${twitterHandle}${twitterVerified && twitterVerificationAlive && twitterServerVerified ? ', подтверждено AirChat' : ''}`}
+                  onPress={() => openExternal(`https://x.com/${twitterHandle}`, 'profile_twitter')}
                   style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
                 >
-                  <Text style={{ color: accentOnFill(BRAND_X, colors.background, colors.accent), fontSize: scaleFont(13) }}>𝕏 @{twitterHandle}</Text>
-                  {twitterVerified ? (
-                    <Ionicons name="checkmark-circle" size={13} color={colors.success} />
-                  ) : null}
+                  <FontAwesome6 name="x-twitter" size={13} color={colors.text} />
+                  <Text style={{ color: colors.text, fontSize: scaleFont(13) }}>@{twitterHandle}</Text>
+                  {twitterVerified && twitterVerificationAlive ? <Ionicons name="checkmark-circle" size={13} color={colors.success} /> : null}
                 </AppPressable>
               ) : null}
               {githubHandle && /^[A-Za-z0-9-]{1,39}$/.test(githubHandle) ? (
@@ -710,10 +705,9 @@ function ProfileScreenImpl({
                   onPress={() => openExternal(`https://github.com/${githubHandle}`, 'profile_github')}
                   style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
                 >
-                  <Text style={{ color: colors.text, fontSize: scaleFont(13) }}>⌥ {githubHandle}</Text>
-                  {githubVerified ? (
-                    <Ionicons name="checkmark-circle" size={13} color={colors.success} />
-                  ) : null}
+                  <Ionicons name="logo-github" size={14} color={colors.text} />
+                  <Text style={{ color: colors.text, fontSize: scaleFont(13) }}>{githubHandle}</Text>
+                  {githubVerified ? <Ionicons name="checkmark-circle" size={13} color={colors.success} /> : null}
                 </AppPressable>
               ) : null}
             </View>

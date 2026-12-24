@@ -31,7 +31,7 @@
  * заливки глухими — ровно как в `GlassSurface`.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, View, Text, StyleSheet, StatusBar, Vibration, useWindowDimensions, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
+import { Animated, Easing, Platform, View, Text, StyleSheet, StatusBar, Vibration, ActivityIndicator, useWindowDimensions, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
 import { BlurView } from 'expo-blur';
 import Svg, { Defs, Ellipse, RadialGradient, Stop } from 'react-native-svg';
 import { AppPressable } from './AppPressable';
@@ -46,14 +46,13 @@ import {
   getCallMediaStreams,
   acceptCall,
   hangupCall,
-  toggleMute,
-  toggleCamera,
+  setCallAudioEnabled,
+  setCallVideoEnabled,
   switchCamera,
-  hasLocalVideoTrack,
   updateIncomingCallerName,
   type CallInfo,
   type CallMediaState,
-  type CallMediaStream,
+  type CallMediaPreferences,
 } from '../../core/social/callService';
 import { listContactsRead } from '../../core/social/contacts';
 import { log } from '../../core/logger';
@@ -62,36 +61,11 @@ import { nameInitials } from '../../core/social/contactLabel';
 import { callerDisplay, type CallerDisplay } from './callerDisplay';
 import { rawErrorText } from './userErrorText';
 import { showError } from './userFeedback';
+import { CallRtcView as RtcView, streamUrl, resumeCallPlayback, isLocalPreviewMirrored } from './callMediaView';
+import { CallPrejoin } from './CallPrejoin';
+import { subscribeCallPreparation, cancelCallPreparation, joinPreparedCall, type CallPreparation } from '../callPreparation';
 
 type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
-
-type RtcViewProps = {
-  style?: StyleProp<ViewStyle>;
-  streamURL?: string;
-  objectFit?: 'contain' | 'cover';
-  mirror?: boolean;
-  zOrder?: number;
-  accessibilityLabel?: string;
-};
-
-type RtcViewComponent = React.ComponentType<RtcViewProps>;
-
-function loadRtcView(): RtcViewComponent | null {
-  // На web `react-native-webrtc` подменяется на web/shims/react-native-webrtc.tsx
-  // (см. WEB_SHIMS в metro.config.js): там RTCView — это <video srcObject>,
-  // то есть настоящее видео, а не заглушка. Раньше здесь стоял безусловный
-  // выход по Platform.OS === 'web', потому что нативного модуля в браузере нет
-  // и require падал; теперь есть что грузить, и ветка не нужна — try/catch
-  // ниже по-прежнему держит случай, когда модуля нет совсем.
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    return require('react-native-webrtc').RTCView as RtcViewComponent;
-  } catch {
-    return null;
-  }
-}
-
-const RtcView = loadRtcView();
 
 /**
  * Подсветка под фоном звонка: то, что размывает стекло.
@@ -231,19 +205,11 @@ function RingingRings({ tone }: { tone: CallTone }): React.ReactElement {
   );
 }
 
-function streamUrl(stream: CallMediaStream | null): string | null {
-  if (!stream?.toURL) return null;
-  try {
-    const url = stream.toURL();
-    return typeof url === 'string' && url.length > 0 ? url : null;
-  } catch {
-    return null;
-  }
-}
-
-function CallControl({ icon, label, tone, overMedia, active = false, onPress }: {
+function CallControl({ icon, label, caption = label, tone, overMedia, active = false, loading = false, onPress }: {
   icon: IoniconName;
   label: string;
+  caption?: string;
+  loading?: boolean;
   tone: CallTone;
   overMedia: boolean;
   active?: boolean;
@@ -255,7 +221,7 @@ function CallControl({ icon, label, tone, overMedia, active = false, onPress }: 
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ selected: active }}
+      accessibilityState={{ selected: active, busy: loading }}
     >
       <CallGlass
         tone={tone}
@@ -267,9 +233,9 @@ function CallControl({ icon, label, tone, overMedia, active = false, onPress }: 
         overMedia={overMedia}
         style={s.controlBtn}
       >
-        <Ionicons name={icon} size={24} color={tone.ink} />
-        <Text style={[s.controlLabel, { color: tone.ink }]}>{label}</Text>
+        {loading ? <ActivityIndicator size="small" color={tone.ink} /> : <Ionicons name={icon} size={24} color={tone.ink} />}
       </CallGlass>
+      <Text style={[s.controlLabel, { color: tone.ink }]}>{caption}</Text>
     </AppPressable>
   );
 }
@@ -295,15 +261,53 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
   const [call, setCall] = useState<CallInfo | null>(null);
   const [media, setMedia] = useState<CallMediaState>(() => ({
     ...getCallMediaStreams(),
-    localAudioEnabled: true,
-    localVideoEnabled: true,
+    localAudioEnabled: false,
+    localVideoEnabled: false,
+    canSwitchCamera: false,
   }));
+  const [preparation, setPreparation] = useState<CallPreparation | null>(null);
+  const acceptController = useRef<AbortController | null>(null);
+  const mediaIntent = useRef<{ audio?: boolean; video?: boolean }>({});
+  const mediaSequence = useRef({ audio: 0, video: 0 });
+  const [pendingMedia, setPendingMedia] = useState<{ audio?: boolean; video?: boolean }>({});
+  const flipping = useRef<number | null>(null);
+  const [readyVideoUrl, setReadyVideoUrl] = useState<string | null>(null);
+  const [blockedAudioUrl, setBlockedAudioUrl] = useState<string | null>(null);
+  const callFinished = !call || call.state === 'ended' || call.state === 'idle';
+  useEffect(() => subscribeCallPreparation(setPreparation), []);
+  useEffect(() => {
+    if (locked || call?.state === 'incoming') cancelCallPreparation();
+  }, [locked, call?.state]);
+  useEffect(() => {
+    // A new lock cancels pending acceptance; an already locked incoming call
+    // must still be able to finish the user's explicit device selection.
+    if (locked) { acceptController.current?.abort(); acceptController.current = null; }
+  }, [locked]);
+  useEffect(() => () => {
+    cancelCallPreparation();
+    acceptController.current?.abort();
+  }, []);
   const [speakerOn, setSpeakerOn] = useState(false);
-  const [frontCamera, setFrontCamera] = useState(true);
   const [elapsed, setElapsed] = useState(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => subscribeCallMedia(setMedia), []);
+  useEffect(() => {
+    // UI intents belong to one call; late results must not affect its successor.
+    const sequence = mediaSequence.current;
+    sequence.audio += 1;
+    sequence.video += 1;
+    mediaIntent.current = {};
+    flipping.current = null;
+    setPendingMedia({});
+    setReadyVideoUrl(null);
+    setBlockedAudioUrl(null);
+    return () => {
+      sequence.audio += 1;
+      sequence.video += 1;
+    };
+  }, [call?.peerPubB64, call?.startedAt, callFinished]);
+
 
   useEffect(() => {
     const unsubscribe = subscribeCall((info) => {
@@ -325,9 +329,8 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
 
       if (!info || info.state === 'idle' || info.state === 'ended') {
         setSpeakerOn(false);
-        setFrontCamera(true);
-        void setAudioModeAsync({ allowsRecording: false, playsInSilentMode: false }).catch(() => {});
-      } else if (info.state === 'connected') {
+        if (Platform.OS !== 'web') void setAudioModeAsync({ allowsRecording: false, playsInSilentMode: false }).catch(() => {});
+      } else if (info.state === 'connected' && Platform.OS !== 'web') {
         void setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true, shouldRouteThroughEarpiece: !speakerOn }).catch(() => {});
       }
     });
@@ -391,27 +394,52 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
     return () => { cancelled = true; };
   }, [call?.peerPubB64, call?.state, locked]);
 
-  const onAccept = useCallback(() => {
+  const joinIncoming = useCallback(async (preferences: CallMediaPreferences): Promise<boolean> => {
+    log.info('ui_call_accept_action', { source: 'prejoin', audio: preferences.audio, video: preferences.video });
+    if (acceptController.current) return false;
+    const controller = new AbortController();
+    acceptController.current = controller;
     Vibration.cancel();
-    void acceptCall()
-      .then((ok) => { if (!ok) showError('Не удалось принять звонок'); })
-      .catch((error) => {
-        log.warn('call_accept_ui_failed', { err: rawErrorText(error) });
-        showError('Не удалось принять звонок');
-      });
+    try { return await acceptCall(preferences, controller.signal); }
+    finally { if (acceptController.current === controller) acceptController.current = null; }
   }, []);
-  const onHangup = useCallback(() => { Vibration.cancel(); void hangupCall(); }, []);
-  const onMute = useCallback(() => { toggleMute(); }, []);
-  const onVideoToggle = useCallback(() => {
-    if (!hasLocalVideoTrack()) {
-      showError('Камера недоступна');
-      return;
-    }
-    toggleCamera();
+  const onHangup = useCallback(() => {
+    Vibration.cancel();
+    mediaSequence.current.audio += 1;
+    mediaSequence.current.video += 1;
+    mediaIntent.current = {};
+    flipping.current = null;
+    setPendingMedia({});
+    acceptController.current?.abort(); acceptController.current = null;
+    void hangupCall();
   }, []);
+  const changeMedia = useCallback((kind: 'audio' | 'video', actual: boolean): void => {
+    const desired = !(mediaIntent.current[kind] ?? actual);
+    const request = ++mediaSequence.current[kind];
+    mediaIntent.current[kind] = desired;
+    setPendingMedia((current) => ({ ...current, [kind]: desired }));
+    // OFF must reach the service immediately, including while capture/flip is pending.
+    const setter = kind === 'audio' ? setCallAudioEnabled : setCallVideoEnabled;
+    void setter(desired).then((enabled) => {
+      if (mediaSequence.current[kind] === request && enabled !== desired) showError(kind === 'audio' ? 'Не удалось включить микрофон' : 'Не удалось включить камеру');
+    }).catch(() => {
+      if (mediaSequence.current[kind] === request) showError('Не удалось изменить состояние устройства');
+    }).finally(() => {
+      if (mediaSequence.current[kind] !== request) return;
+      delete mediaIntent.current[kind];
+      setPendingMedia((current) => ({ ...current, [kind]: undefined }));
+    });
+  }, []);
+  const onMute = useCallback(() => changeMedia('audio', media.localAudioEnabled), [changeMedia, media.localAudioEnabled]);
+  const onVideoToggle = useCallback(() => changeMedia('video', media.localVideoEnabled), [changeMedia, media.localVideoEnabled]);
   const onCameraFlip = useCallback(() => {
-    if (switchCamera()) setFrontCamera((current) => !current);
-    else showError('Переключение камеры недоступно');
+    if (flipping.current !== null) return;
+    const request = mediaSequence.current.video;
+    flipping.current = request;
+    void switchCamera().then((ok) => {
+      if (mediaSequence.current.video === request && !ok) showError('Переключение камеры недоступно');
+    }).catch(() => { if (mediaSequence.current.video === request) showError('Не удалось сменить камеру'); })
+      .finally(() => { if (flipping.current === request) flipping.current = null; });
   }, []);
   const onSpeakerToggle = useCallback(() => {
     setSpeakerOn((current) => {
@@ -432,10 +460,17 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
     Math.min(callLayout.controlsMax, Math.max(callLayout.controlsMin, winW * callLayout.controlsFraction)),
   );
 
+  if (preparation && !locked && (!call || call.state === 'idle' || call.state === 'ended')) {
+    return <CallPrejoin key={preparation.id} name={preparation.peerName} isVideo={preparation.isVideo} onJoin={(preferences) => joinPreparedCall(preparation.id, preferences)} onCancel={() => cancelCallPreparation(preparation.id)} />;
+  }
   if (!call || call.state === 'idle') return null;
 
   const who = callerDisplay(locked, call.peerName, bookUnreadable);
   const isIncoming = call.state === 'incoming';
+  // Every incoming call uses the same explicit per-call device selection.
+  if (isIncoming) {
+    return <CallPrejoin key={`${call.peerPubB64}:${call.startedAt}`} name={who.name} avatarName={who.avatarName} isVideo={call.isVideo} incoming onJoin={joinIncoming} onCancel={onHangup} />;
+  }
   const isOutgoing = call.state === 'outgoing';
   const isConnected = call.state === 'connected';
   const isEnded = call.state === 'ended';
@@ -454,15 +489,22 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
       ? 'Вызов…'
       : isConnected
         ? (call.connectedAt ? formatClockDuration(elapsed) : 'Соединение…')
-        : 'Звонок завершён';
+        : (call.endReason === 'media_setup_timeout' ? 'Не удалось соединиться' : 'Звонок завершён');
   const localUrl = streamUrl(media.localStream);
   const remoteUrl = streamUrl(media.remoteStream);
-  const hasLocalVideo = call.isVideo && !!localUrl;
-  const hasRemoteVideo = call.isVideo && !!remoteUrl && !!RtcView;
-  const showCallControls = !isIncoming && !isEnded && !!media.localStream;
+  const hasLocalVideo = call.isVideo && !!localUrl && !!media.localStream?.getVideoTracks?.().some((track) => track.readyState !== 'ended');
+  // Receiving a negotiated track does not prove that the peer has enabled their camera.
+  const remoteVideoCandidate = call.isVideo && !!remoteUrl && !!RtcView && !!media.remoteStream?.getVideoTracks?.().some((track) => track.readyState !== 'ended');
+  const hasRemoteVideo = remoteVideoCandidate && readyVideoUrl === remoteUrl;
+  const showCallControls = !isIncoming && !isEnded;
 
   return (
     <Modal visible animationType="fade" presentationStyle="fullScreen" statusBarTranslucent onRequestClose={onHangup}>
+      {Platform.OS === 'web' && remoteUrl && !remoteVideoCandidate && RtcView && (
+        <View pointerEvents="none" style={s.audioSink}>
+          <RtcView key={remoteUrl} streamURL={remoteUrl} muted={false} onPlaybackBlocked={() => setBlockedAudioUrl(remoteUrl)} accessibilityLabel="Звук собеседника" />
+        </View>
+      )}
       <StatusBar barStyle="light-content" backgroundColor={hasRemoteVideo ? mediaScrim.fill : tone.fill} />
       <View style={[s.root, { backgroundColor: hasRemoteVideo ? mediaScrim.fill : tone.fill }]}>
         {/* Подсветка — отдельным слоем НАД заливкой и ПОД содержимым, во всю
@@ -472,25 +514,24 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
         <View style={[s.container, wide && s.containerWide]}>
           {call.isVideo ? (
             <View style={[s.videoStage, wide && s.stageWide]}>
-              {hasRemoteVideo && RtcView ? (
-                <RtcView style={s.remoteVideo} streamURL={remoteUrl ?? undefined} objectFit="cover" zOrder={0} accessibilityLabel="Видео собеседника" />
-              ) : (
-                <VideoFallback who={who} tone={tone} stateLabel={stateLabel} incoming={isIncoming} wide={wide} />
+              {remoteVideoCandidate && RtcView && (
+                <RtcView key={remoteUrl} style={s.remoteVideo} streamURL={remoteUrl ?? undefined} objectFit="cover" zOrder={0} accessibilityLabel="Видео собеседника" onDimensionsChange={(event) => { if (event.nativeEvent.width > 0 && event.nativeEvent.height > 0) setReadyVideoUrl(remoteUrl); }} {...(Platform.OS === 'web' ? { muted: false, onPlaybackBlocked: () => setBlockedAudioUrl(remoteUrl) } : {})} />
               )}
+              {!hasRemoteVideo && <VideoFallback who={who} tone={tone} stateLabel={isConnected ? 'Ожидаем видео собеседника…' : stateLabel} incoming={isIncoming} wide={wide} />}
               <CallGlass tone={tone} fill={mediaScrim.bar} overMedia={hasRemoteVideo} style={s.videoHeader} pointerEvents="none">
                 <Text style={[s.videoPeerName, { color: mediaScrim.ink }]} numberOfLines={1}>{who.name}</Text>
                 <Text style={[s.videoState, { color: mediaScrim.inkMuted }]}>{stateLabel}</Text>
               </CallGlass>
               {hasLocalVideo && media.localVideoEnabled && RtcView ? (
-                <View style={[s.localPreviewFrame, { borderColor: withAlpha(mediaScrim.ink, glass.rim) }]}>
-                  <RtcView style={s.localPreview} streamURL={localUrl ?? undefined} objectFit="cover" mirror={frontCamera} zOrder={1} accessibilityLabel="Предпросмотр вашей камеры" />
+                <View style={[s.localPreviewFrame, wide && s.localPreviewWide, { borderColor: withAlpha(mediaScrim.ink, glass.rim) }]}>
+                  <RtcView style={s.localPreview} streamURL={localUrl ?? undefined} objectFit="contain" mirror={isLocalPreviewMirrored(media.localStream)} {...(Platform.OS === 'web' ? { muted: true } : {})} zOrder={1} accessibilityLabel="Предпросмотр вашей камеры" />
                 </View>
-              ) : hasLocalVideo ? (
-                <CallGlass tone={tone} fill={tone.chip} overMedia={hasRemoteVideo} style={[s.localPreviewFrame, s.localVideoOff]}>
+              ) : (
+                <CallGlass tone={tone} fill={tone.chip} overMedia={hasRemoteVideo} style={[s.localPreviewFrame, wide && s.localPreviewWide, s.localVideoOff]}>
                   <Ionicons name="videocam-off" size={24} color={tone.ink} />
                   <Text style={[s.localVideoOffText, { color: tone.ink }]}>Камера выключена</Text>
                 </CallGlass>
-              ) : null}
+              )}
             </View>
           ) : (
             <View style={[s.audioStage, wide && s.stageWide]}>
@@ -502,33 +543,27 @@ export function CallOverlay({ locked }: { locked: boolean }): React.ReactElement
           )}
 
           <View style={[s.controls, wide && [s.controlsWide, { width: controlsWidth }]]}>
+            {Platform.OS === 'web' && remoteUrl && blockedAudioUrl === remoteUrl && <AppPressable accessibilityRole="button" accessibilityLabel="Включить звук собеседника" style={[s.playAudio, { backgroundColor: tone.chip }]} onPress={() => {
+              void resumeCallPlayback(remoteUrl).then((ok) => { if (ok) setBlockedAudioUrl(null); else showError('Браузер не разрешил воспроизведение звука'); });
+            }}><Text style={{ color: tone.ink }}>Включить звук собеседника</Text></AppPressable>}
             {showCallControls && (
               <View style={s.controlRow}>
-                <CallControl icon={media.localAudioEnabled ? 'mic' : 'mic-off'} label={media.localAudioEnabled ? 'Микрофон' : 'Без звука'} tone={tone} overMedia={hasRemoteVideo} active={!media.localAudioEnabled} onPress={onMute} />
-                <CallControl icon={speakerOn ? 'volume-high' : 'volume-medium'} label={speakerOn ? 'Динамик' : 'Трубка'} tone={tone} overMedia={hasRemoteVideo} active={speakerOn} onPress={onSpeakerToggle} />
+                <CallControl caption="Микрофон" loading={pendingMedia.audio === true && !media.localAudioEnabled} icon={media.localAudioEnabled ? 'mic' : 'mic-off'} label={pendingMedia.audio === true && !media.localAudioEnabled ? 'Отменить включение микрофона' : media.localAudioEnabled ? 'Выключить микрофон' : 'Включить микрофон'} tone={tone} overMedia={hasRemoteVideo} active={!media.localAudioEnabled} onPress={onMute} />
+                {Platform.OS !== 'web' && <CallControl icon={speakerOn ? 'volume-high' : 'volume-medium'} label={speakerOn ? 'Динамик' : 'Трубка'} tone={tone} overMedia={hasRemoteVideo} active={speakerOn} onPress={onSpeakerToggle} />}
                 {call.isVideo && (
                   <>
-                    <CallControl icon={media.localVideoEnabled ? 'videocam' : 'videocam-off'} label={media.localVideoEnabled ? 'Камера' : 'Без видео'} tone={tone} overMedia={hasRemoteVideo} active={!media.localVideoEnabled} onPress={onVideoToggle} />
-                    <CallControl icon="camera-reverse" label="Сменить камеру" tone={tone} overMedia={hasRemoteVideo} onPress={onCameraFlip} />
+                    <CallControl caption="Камера" loading={pendingMedia.video === true && !media.localVideoEnabled} icon={media.localVideoEnabled ? 'videocam' : 'videocam-off'} label={pendingMedia.video === true && !media.localVideoEnabled ? 'Отменить включение камеры' : media.localVideoEnabled ? 'Выключить камеру' : 'Включить камеру'} tone={tone} overMedia={hasRemoteVideo} active={!media.localVideoEnabled} onPress={onVideoToggle} />
+                    {media.localVideoEnabled && media.canSwitchCamera && <CallControl caption="Сменить" icon="camera-reverse" label="Сменить камеру" tone={tone} overMedia={hasRemoteVideo} onPress={onCameraFlip} />}
                   </>
                 )}
               </View>
             )}
 
             <View style={s.hangupRow}>
-              {isIncoming && (
-                <View style={s.answerAction}>
-                  <AppPressable style={[s.roundBtn, { backgroundColor: tone.accept, borderColor: withAlpha(tone.acceptInk, glass.rim) }]} onPress={onAccept} accessibilityRole="button" accessibilityLabel="Принять">
-                    <Ionicons name="call" size={30} color={tone.acceptInk} />
-                  </AppPressable>
-                  <Text style={[s.incomingLabel, { color: tone.inkMuted }]}>Принять</Text>
-                </View>
-              )}
               <View style={s.answerAction}>
                 <AppPressable style={[s.roundBtn, { backgroundColor: tone.hangup, borderColor: withAlpha(tone.hangupInk, glass.rim) }]} onPress={onHangup} accessibilityRole="button" accessibilityLabel={isEnded ? 'Закрыть' : 'Отклонить'}>
                   <Ionicons name={isEnded ? 'close' : 'call'} size={30} color={tone.hangupInk} style={isEnded ? undefined : s.rotateIcon} />
                 </AppPressable>
-                {isIncoming && <Text style={[s.incomingLabel, { color: tone.inkMuted }]}>Отклонить</Text>}
               </View>
             </View>
           </View>
@@ -547,6 +582,8 @@ const s = StyleSheet.create({
   // `root` — заливка и подсветка во всю страницу; `container` — содержимое с
   // отступами. Разделены ровно ради этого: подсветке нужен полный экран.
   root: { flex: 1 },
+  audioSink: { position: 'absolute', width: 1, height: 1, overflow: 'hidden', opacity: 0 },
+  playAudio: { padding: spacing.md, borderRadius: radius.md, minHeight: 44, justifyContent: 'center' },
   container: { flex: 1, alignItems: 'center', justifyContent: 'space-between', paddingTop: 56, paddingBottom: 40 },
   // Широкое окно: сцена слева, кнопки колонкой справа.
   //
@@ -569,7 +606,8 @@ const s = StyleSheet.create({
   videoHeader: { position: 'absolute', top: spacing.lg, left: spacing.lg, right: spacing.lg, borderRadius: radius.lg, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
   videoPeerName: { fontSize: font.xl, fontWeight: '700' },
   videoState: { fontSize: font.sm, marginTop: spacing.xs },
-  localPreviewFrame: { position: 'absolute', right: spacing.lg, bottom: spacing.lg, width: 112, height: 164, borderRadius: radius.lg, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, backgroundColor: mediaScrim.fill },
+  localPreviewFrame: { position: 'absolute', right: spacing.lg, bottom: spacing.lg, width: 112, aspectRatio: 9 / 16, borderRadius: radius.lg, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, backgroundColor: mediaScrim.fill },
+  localPreviewWide: { width: 144, aspectRatio: 16 / 9 },
   localPreview: { flex: 1 },
   localVideoOff: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.sm },
   localVideoOffText: { fontSize: font.xs, textAlign: 'center', marginTop: spacing.sm },
@@ -581,12 +619,11 @@ const s = StyleSheet.create({
   // в узкой колонке встают 2×2 сами.
   controlsWide: { flexShrink: 0, paddingTop: 0, paddingHorizontal: 0, marginLeft: spacing.xl },
   controlRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'center', flexWrap: 'wrap', columnGap: spacing.md, rowGap: spacing.md },
-  controlSlot: { borderRadius: radius.lg },
-  controlBtn: { alignItems: 'center', justifyContent: 'center', paddingVertical: spacing.md, paddingHorizontal: spacing.sm, borderRadius: radius.lg, minWidth: 76, minHeight: 72 },
-  controlLabel: { fontSize: font.xs, marginTop: spacing.xs, textAlign: 'center' },
+  controlSlot: { minWidth: 60, maxWidth: 80, alignItems: 'center', borderRadius: radius.md },
+  controlBtn: { alignItems: 'center', justifyContent: 'center', width: 52, height: 52, borderRadius: radius.full },
+  controlLabel: { fontSize: font.xs, marginTop: spacing.sm, textAlign: 'center' },
   hangupRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'center', columnGap: 48 },
   answerAction: { alignItems: 'center' },
-  incomingLabel: { fontSize: font.sm, minWidth: 72, textAlign: 'center', marginTop: spacing.sm },
   roundBtn: { width: 68, height: 68, borderRadius: radius.full, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
   rotateIcon: { transform: [{ rotate: '135deg' }] },
 });

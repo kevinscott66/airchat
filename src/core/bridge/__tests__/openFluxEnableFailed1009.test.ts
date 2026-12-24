@@ -35,6 +35,9 @@ const mockStop = jest.fn(async () => true);
 jest.mock('../../vpn/openFluxController', () => ({
   getOpenFluxRunning: jest.fn(async () => mockRunning),
   getOpenFluxSocksAddr: jest.fn(async () => (mockRunning ? '127.0.0.1:10808' : null)),
+  openFluxProfile: (cfg: import('../../config').AppConfig) => cfg.openflux?.transport === 'official'
+    ? require('../../vpn/openFluxProfiles').selectedOpenFluxProfile(cfg.openflux)
+    : (cfg.openflux?.docUrl ?? '').trim(),
   retryOpenFlux: (c: unknown) => mockRetry(c),
   stopOpenFlux: () => mockStop(),
 }));

@@ -238,6 +238,7 @@ export type Contact = {
    * собеседника, иначе она пережила бы то, что подтверждала.
    */
   verified?: 'official';
+  verifiedUntil?: number;
   /**
    * v4.32.575: привязанные учётные записи — имя на площадке и адрес
    * публикации с доказательством (см. identity/profileLinks).
@@ -650,7 +651,7 @@ async function readContactsFor(ownerProfileId: number): Promise<ContactsRead | n
           peerName?: unknown; peerUsername?: unknown; bio?: unknown;
           peerPronouns?: unknown; peerStatus?: unknown;
           avatarCid?: unknown; profileTs?: unknown;
-          peerVerified?: unknown;
+          peerVerified?: unknown; peerVerifiedUntil?: unknown;
           peerLinks?: unknown;
         };
         // v4.32.197 (Round-27 #6): coerce/cap fields. Legacy rows + future
@@ -697,7 +698,7 @@ async function readContactsFor(ownerProfileId: number): Promise<ContactsRead | n
           // Единственное допустимое значение сверяется здесь, а не приводится:
           // строка в базе могла приехать из резервной копии, и «что угодно
           // непустое» означало бы галочку по чужому файлу.
-          ...(j.peerVerified === 'official' ? { verified: 'official' as const } : {}),
+          ...(j.peerVerified === 'official' && (j.peerVerifiedUntil == null || (typeof j.peerVerifiedUntil === 'number' && Number.isSafeInteger(j.peerVerifiedUntil) && j.peerVerifiedUntil > Date.now())) ? { verified: 'official' as const, ...(typeof j.peerVerifiedUntil === 'number' ? { verifiedUntil: j.peerVerifiedUntil } : {}) } : {}),
           // Строка в базе — такой же недоверенный ввод, как конверт: она
           // могла приехать из резервной копии или лежать с прошлой версии.
           ...(peerLinks ? { links: peerLinks } : {}),
@@ -857,6 +858,7 @@ export type PeerProfilePatch = {
   avatarCid: string | null;
   /** v4.32.547: результат проверки бумаги на галочку. Проверяет profileSync. */
   verified?: 'official' | null;
+  verifiedUntil?: number | null;
   /** v4.32.575: привязанные учётные записи — как приехали, непроверенные. */
   links?: ProfileLink[] | null;
   ts: number;
@@ -923,6 +925,7 @@ export async function setPeerProfileForChecked(
         // как удалённое «О себе»: отсутствие поля в конверте не должно
         // оставлять в базе вчерашнее подтверждение.
         ...(profile.verified !== undefined ? { peerVerified: profile.verified ?? '' } : {}),
+        ...(profile.verifiedUntil !== undefined ? { peerVerifiedUntil: profile.verifiedUntil } : {}),
         // Пустой список записывается так же обязательно, как пустая галочка:
         // человек, отвязавший учётную запись, обязан потерять её и здесь.
         ...(profile.links !== undefined ? { peerLinks: profile.links ?? [] } : {}),
@@ -935,6 +938,7 @@ export async function setPeerProfileForChecked(
         (profile.pronouns === undefined || (j.peerPronouns ?? '') === (profile.pronouns ?? '')) &&
         (profile.status === undefined || (j.peerStatus ?? '') === (profile.status ?? '')) &&
         (profile.verified === undefined || (j.peerVerified ?? '') === (profile.verified ?? '')) &&
+        (profile.verifiedUntil === undefined || (j.peerVerifiedUntil ?? null) === profile.verifiedUntil) &&
         (profile.links === undefined ||
           profileLinksKey(sanitizeProfileLinks(j.peerLinks)) === profileLinksKey(profile.links)) &&
         (j.avatarCid ?? '') === next.avatarCid;

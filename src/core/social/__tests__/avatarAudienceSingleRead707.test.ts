@@ -261,7 +261,8 @@ describe('ПРОВЕРКА НЕ ПУСТАЯ: прежние исходы цел
     mockVis.mockResolvedValue('contacts');
     mockContacts = [FRIEND, STRANGER];
     await broadcastMyProfile();
-    expect(mockSend).toHaveBeenCalledTimes(2);
+    const cards = mockSend.mock.calls.filter((call) => decodeProfileEnvelope((call as unknown as [string, string])[1], Date.now()));
+    expect(cards).toHaveLength(2);
     expect(sentAvatarCid()).toBe(AVATAR_CID);
   });
 

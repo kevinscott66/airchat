@@ -44,7 +44,6 @@ import {
   normalizeOwnBio,
   type PeerProfileEnvelope,
 } from './profileEnvelope';
-import { normalizeOwnPronouns } from './peerPronouns';
 import { normalizeOwnStatus } from './peerStatus';
 import { ownBadgeGrantTryFor } from '../identity/ownBadge';
 // v4.32.575: привязки едут тем же конвертом, что и имя. Едут именем и адресом
@@ -52,7 +51,8 @@ import { ownBadgeGrantTryFor } from '../identity/ownBadge';
 // identity/profileLinks.
 import { ownLinksTryFor } from '../identity/ownLinks';
 import { profileLinksKey, type ProfileLink } from '../identity/profileLinks';
-import { badgeFor } from '../identity/verification';
+import { readGrant } from '../identity/verification';
+import { normalizeUsername } from '../identity/username';
 import { didFromPubB64 } from '../identity/did';
 import type { EnvelopeIntake } from '../transport/envelopeIntake';
 import { log } from '../logger';
@@ -318,9 +318,8 @@ async function buildEnvelope(
   // ездил и раньше, но конвертом присутствия: значит доезжал только пока
   // человек в сети и только в шапку переписки, а в карточке профиля его не
   // было. Чистятся тем же правилом, каким чистятся на приёме.
-  const readPronouns = await ownFieldTryGetFor(pid, 'user_pronouns');
-  if (readPronouns === null) return unreadableField('pronouns', pid);
-  const pronouns = normalizeOwnPronouns(readPronouns.text) || null;
+  // Legacy pronoun cells remain in backups; new public cards omit the field.
+  const pronouns = null;
   const readStatus = await ownFieldTryGetFor(pid, 'user_custom_status');
   if (readStatus === null) return unreadableField('status', pid);
   const status = normalizeOwnStatus(readStatus.text) || null;
@@ -378,7 +377,7 @@ async function buildEnvelope(
   if (readBadge === null) return unreadableField('badge', pid);
   const badge = readBadge.grant;
   return {
-    env: { name, username, bio, pronouns, status, avatarCid, badge, links, ts: stamp },
+    env: { name, username, bio, status, avatarCid, badge, links, ts: stamp },
     version: versionOf(
       stamp, name, username, bio, pronouns, status,
       shareAvatar ? avatarName : '', avatarCid != null, badge, links
@@ -450,6 +449,11 @@ export async function broadcastMyProfile(): Promise<void> {
   // ждёт сеть на каждом собеседнике, и «активный» к её концу может означать
   // уже другой аккаунт.
   const pid = activeProfileId();
+  const ownerDid = profileManager.getActiveProfile()?.did;
+  const currentOwner = (): boolean => activeProfileId() === pid && profileManager.getActiveProfile()?.did === ownerDid;
+  const { refreshOwnServerVerification } = await import('../identity/serverVerification');
+  try { await refreshOwnServerVerification(pid); } catch { /* retained profile still broadcasts when authority lookup is unavailable */ }
+  if (!currentOwner()) return;
   // v4.32.722: фото «для всех» — ещё и на сервер, иначе его увидят только
   // те, кому доехал конверт. Не ждём: рассылке контактам это не нужно.
   void publishOwnAvatarToDirectory(pid);
@@ -463,12 +467,16 @@ export async function broadcastMyProfile(): Promise<void> {
     if (built === 'unreadable') log.warn('profile_broadcast_skipped_unreadable', { pid });
     return;
   }
+  if (!currentOwner()) return;
   const text = encodeProfileEnvelope(built.env);
   const { version } = built;
 
   let contacts: string[] = [];
+  const missingProfiles = new Set<string>();
   try {
-    contacts = (await listContactsFor(pid)).map((c) => c.peerPublicKey);
+    const rows = await listContactsFor(pid);
+    contacts = rows.map((c) => c.peerPublicKey);
+    for (const contact of rows) if (!contact.profileTs) missingProfiles.add(contact.peerPublicKey);
   } catch (e) {
     log.warn('profile_contacts_failed', { err: e instanceof Error ? e.message : String(e) });
     return;
@@ -480,15 +488,18 @@ export async function broadcastMyProfile(): Promise<void> {
   for (const peer of contacts) {
     // Переключились на другой аккаунт — рассылка чужой карточки под чужой же
     // парой ключей не продолжается. Что успели отправить, записываем ниже.
-    if (activeProfileId() !== pid) {
+    if (!currentOwner()) {
       log.info('profile_broadcast_profile_switched', { pid, done: Object.keys(fresh).length });
       break;
     }
+    if (missingProfiles.has(peer)) await requestPeerProfile(peer);
+    if (!currentOwner()) break;
     if (sent[peer] === version || fresh[peer] === version) continue;
     // v4.32.320: отказ отправки не записываем как доставку — иначе новое имя
     // и аватар не дойдут до этого собеседника уже никогда (до следующего
     // изменения профиля). См. sendGate.
     if (!(await canReachPeer(peer))) continue;
+    if (!currentOwner()) break;
     try {
       // v4.32.715: пустой ответ — отказ, а не отправка. canReachPeer выше
       // отсекает лишь два повода из шести: блокировку и выбранный часовой
@@ -512,7 +523,7 @@ export async function broadcastMyProfile(): Promise<void> {
       });
     }
   }
-  await recordSent(pid, fresh);
+  if (currentOwner()) await recordSent(pid, fresh);
   log.info('profile_broadcast', {
     contacts: contacts.length,
     version,
@@ -665,9 +676,11 @@ export async function requestPeerProfile(peerPubB64: string): Promise<void> {
   if (!peerPubB64) return;
   const svc = getMessagingService();
   if (!svc) return;
-  const reqKey = throttleKey(activeProfileId(), peerPubB64);
+  const ownerPid = activeProfileId();
+  const ownerDid = profileManager.getActiveProfile()?.did;
+  const reqKey = throttleKey(ownerPid, peerPubB64);
   if (!passThrottle(reqSentAt, reqKey, Date.now())) return;
-  if (!(await canReachPeer(peerPubB64))) {
+  if (!(await canReachPeer(peerPubB64)) || activeProfileId() !== ownerPid || profileManager.getActiveProfile()?.did !== ownerDid) {
     // Не отправляли — и отметку не держим: следующее открытие карточки должно
     // попробовать снова, а не ждать пять минут после несостоявшейся отправки.
     reqSentAt.delete(reqKey);
@@ -757,14 +770,16 @@ export async function handleIncomingPeerProfile(
   // здесь. Бумага связана с DID и с именем: сверяем её с ключом, которым
   // подписано это сообщение, и с тем именем, которое приехало этим же
   // конвертом. Не сойдётся — контакт запишется без галочки, а не с чужой.
-  const verified = await badgeFor(env.badge, didFromPubB64(senderPubB64), env.username);
+  const claim = await readGrant(env.badge, didFromPubB64(senderPubB64));
+  const verified = claim && claim.username === normalizeUsername(env.username) ? claim.badge : null;
+  const verifiedUntil = verified ? claim?.expiresAt ?? null : null;
   // v4.32.768: ветка отсрочки ниже ждала исключения, а запись профиля его не
   // бросает — свой `catch` у неё внутри, и наружу шло `false`. То есть ветка
   // не зажигалась никогда, и занятая база съедала профиль ровно так же, как до
   // v4.32.759. Теперь исход назван словом, и откладывается ровно тот из пяти,
   // что пройдёт со второй попытки: «строки контакта нет», «конверт старее
   // сохранённого» и «всё и так совпало» повтором кадра не исправить.
-  const applied = await setPeerProfileForChecked(ownerPid, senderPubB64, { ...env, verified });
+  const applied = await setPeerProfileForChecked(ownerPid, senderPubB64, { ...env, verified, verifiedUntil });
   if (applied === 'failed') {
     // Упавший запрос к базе пройдёт сам — а вот второго конверта не будет.
     log.warn('profile_apply_failed', { from: senderPubB64.slice(0, 12) });

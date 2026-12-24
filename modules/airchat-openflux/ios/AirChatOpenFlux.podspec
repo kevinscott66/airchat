@@ -51,6 +51,7 @@ Pod::Spec.new do |s|
 
   # Network.framework — первый слой (nw_privacy_context / nw_proxy_config).
   s.frameworks = 'Network'
+  s.libraries = 'resolv' # Go net resolver uses libresolv on Apple platforms.
 
   xcconfig = {
     'DEFINES_MODULE' => 'YES',

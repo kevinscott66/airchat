@@ -61,6 +61,21 @@ class AirChatOpenFluxModule : Module() {
       startTunnel(options)
     }.runOnQueue(Queues.DEFAULT)
 
+    AsyncFunction("verifyHTTPS") {
+      var conn: javax.net.ssl.HttpsURLConnection? = null
+      try {
+        val raw = if (OpenFluxNative.isAvailable) OpenFluxNative.nativeSocksAddr() else null
+        if (raw == null || !raw.startsWith("127.0.0.1:")) false else {
+          val port = raw.substringAfterLast(':').toInt()
+          val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", port))
+          conn = java.net.URL("https://www.cloudflare.com/cdn-cgi/trace").openConnection(proxy) as javax.net.ssl.HttpsURLConnection
+          conn!!.connectTimeout = 15000; conn!!.readTimeout = 15000; conn!!.instanceFollowRedirects = false
+          val body = conn!!.inputStream.bufferedReader().use { reader -> val buffer = CharArray(8192); val count = reader.read(buffer); if (count > 0) String(buffer, 0, count) else "" }
+          conn!!.responseCode == 200 && body.contains("ip=")
+        }
+      } catch (_: Exception) { false } finally { conn?.disconnect() }
+    }.runOnQueue(Queues.DEFAULT)
+
     AsyncFunction("stop") {
       stopTunnel()
     }.runOnQueue(Queues.DEFAULT)

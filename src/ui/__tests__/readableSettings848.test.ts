@@ -111,9 +111,18 @@ describe('обход блокировок объясняется без внут
     return src.slice(from);
   };
 
-  it('ни разметка, ни сообщения не называют, через что идёт трафик', () => {
-    expect(markup()).not.toMatch(/документ/i);
-    expect(markup()).not.toMatch(/яндекс/i);
+  it('объяснение обхода понятно без деталей канала, а настройка не раскрывает секретную ссылку', () => {
+    // Провайдера теперь выбирают в настройке резервов. Его имя помогает
+    // выбрать канал, но ссылка на документ остаётся правом доступа.
+    const body = markup();
+    const hintStart = body.indexOf('<Text style={styles.hint}>');
+    expect(hintStart).toBeGreaterThan(0);
+    const hint = body.slice(hintStart, body.indexOf('</Text>', hintStart));
+    expect(hint).not.toMatch(/документ|яндекс/i);
+    expect(body).not.toMatch(/\bdocUrl\b/);
+    expect(body).not.toMatch(/https?:\/\//i);
+    // Импортируемый профиль тоже содержит реквизиты: поле маскируется.
+    expect(body).toMatch(/<TextInput\s+value=\{profile\}[^>]*\bsecureTextEntry\b/);
     expect(src).not.toContain("showSuccess('Канал через документ поднят')");
     expect(src).not.toContain("showError('Снова не вышло. Проверьте документ и сеть')");
   });

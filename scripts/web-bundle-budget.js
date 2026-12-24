@@ -17,8 +17,12 @@ const zlib = require('zlib');
 
 // Байты. Меняются вместе с комментарием о причине.
 // 4.32.721: 4,86 МиБ (gzip 1,27) после ленивых вкладок и Sentry; было 6,62 (1,70).
+// 4.32.1104: measured initial JS 5,507,460 B after splitting optional TURN.
+// Scoped media-setup deadline, old-client stream association and bounded relay
+// loading add 4,286 B vs 1103. Allow this reviewed functional growth (+0.01 MiB
+// ceiling); keep the gzip limit unchanged. Call UI/media stay eagerly available.
 const BUDGET = {
-  initialRaw: 5.25 * 1024 * 1024,
+  initialRaw: 5.26 * 1024 * 1024,
   initialGzip: 1.4 * 1024 * 1024,
 };
 

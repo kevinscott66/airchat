@@ -242,7 +242,7 @@ describe('ПОВОД ДЛЯ ПРАВКИ ЖИВ', () => {
   it('приёмник откладывает ровно отказ, а не что попало', () => {
     const sync = read('profileSync.ts');
     expect(sync).toContain(
-      'const applied = await setPeerProfileForChecked(ownerPid, senderPubB64, { ...env, verified });'
+      'const applied = await setPeerProfileForChecked(ownerPid, senderPubB64, { ...env, verified, verifiedUntil });'
     );
     expect(sync).toContain("if (applied === 'failed') {");
     // Прежняя ветка ждала исключения, которого эта запись не бросает.

@@ -128,7 +128,6 @@ export function profileCompletionPct(v: ProfileFilled): number {
     v.avatar,
     !!v.handle.trim(),
     !!v.status.trim(),
-    !!v.pronouns.trim(),
     !!v.links.trim(),
   ];
   return Math.round((fields.filter(Boolean).length / fields.length) * 100);

@@ -130,9 +130,9 @@ describe('у захода один владелец от начала до ко�
   it('переключение аккаунта посреди рассылки её останавливает', () => {
     expect(profileSrc).toContain("log.info('profile_broadcast_profile_switched'");
     expect(presenceSrc).toContain("log.info('presence_pref_profile_switched'");
-    for (const src of [profileSrc, presenceSrc]) {
-      expect(src).toContain('if (activeProfileId() !== pid) {');
-    }
+    expect(profileSrc).toContain('if (!currentOwner()) {');
+    expect(profileSrc).toContain('profileManager.getActiveProfile()?.did === ownerDid');
+    expect(presenceSrc).toContain('if (activeProfileId() !== pid) {');
   });
 
   it('снимок карты обратно не записывается — только правка, по очереди', () => {

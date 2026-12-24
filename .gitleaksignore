@@ -1,0 +1,4 @@
+# False positives: public Ed25519 verification root, used only to verify badges.
+# Scope is two immutable historical findings; future commits remain fully scanned.
+524470c99afeba56c9e7db8d1d5f9c5efedc8a26:src/core/identity/officialKeys.ts:generic-api-key:23
+3cca8775c058dffd638350514e439af1cee27e59:server/cloud-vault/official-badge.js:generic-api-key:28

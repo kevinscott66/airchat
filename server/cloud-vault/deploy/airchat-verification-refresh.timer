@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh AirChat administrative verification daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15m
+Unit=airchat-verification-refresh.service
+
+[Install]
+WantedBy=timers.target

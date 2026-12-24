@@ -71,7 +71,7 @@ jest.mock('../messaging', () => ({
   }),
 }));
 
-let mockContacts: { peerPublicKey: string }[] = [];
+let mockContacts: { peerPublicKey: string; profileTs?: number }[] = [];
 jest.mock('../contacts', () => ({
   listContactsFor: async () => mockContacts,
   setPeerProfileForChecked: async () => true,
@@ -129,7 +129,7 @@ beforeEach(() => {
   mockWriteFail = new Set();
   mockWrites = [];
   mockSent = [];
-  mockContacts = [{ peerPublicKey: PEER }];
+  mockContacts = [{ peerPublicKey: PEER, profileTs: 1 }];
   mockOwnName = 'Аня';
 });
 

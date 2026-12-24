@@ -59,9 +59,9 @@ describe('каждое сохранение настройки обёрнуто'
   });
 
   it('туннель: вызов спрятан в помощнике, и ждут его под перехватом', () => {
-    // Здесь saveConfigOverride один и живёт в `persist`; ловит не он, а
-    // единственное место, где `persist` ждут.
-    expect(OPENFLUX.split('saveConfigOverride(').length - 1).toBe(1);
+    // Два пути записи: переключатель через persist и применение профиля.
+    // Отказ persist ловит единственное место, где его ждут.
+    expect(OPENFLUX.split('saveConfigOverride(').length - 1).toBe(2);
     expect(OPENFLUX).toContain(
       'const persist = useCallback(async (on: boolean): Promise<AppConfig> => {'
     );
@@ -69,6 +69,20 @@ describe('каждое сохранение настройки обёрнуто'
     const at = OPENFLUX.indexOf('const cfg = await persist(on);');
     expect(at).toBeGreaterThan(0);
     expect(insideTry(OPENFLUX, at)).toBe(true);
+  });
+
+  it('туннель: применение профиля ждёт запись и показывает отказ', () => {
+    const from = OPENFLUX.indexOf('const applyProfile = useCallback(');
+    const to = OPENFLUX.indexOf('const retryBtn = useAsyncButton(', from);
+    expect(from).toBeGreaterThan(0);
+    expect(to).toBeGreaterThan(from);
+    const body = OPENFLUX.slice(from, to);
+    expect(body.split('saveConfigOverride(').length - 1).toBe(1);
+    expect(body).toContain('await applyOpenFluxProfile(previous, candidate, async (accepted) =>');
+    expect(body).toContain('saveConfigOverride({ openflux: accepted.openflux } as Partial<AppConfig>)');
+    expect(insideTry(body, body.indexOf('saveConfigOverride('))).toBe(true);
+    expect(body).toContain("showError(userErrorText(e, 'Не удалось сохранить профиль'));");
+    expect(body).toContain('finally { setBusy(false); }');
   });
 
   it.each(ALL)('%s: текст отказа показан человеку, а не только в журнал', (_name, src) => {

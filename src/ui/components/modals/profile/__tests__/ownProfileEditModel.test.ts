@@ -105,7 +105,7 @@ describe('полоса заполненности', () => {
   });
 
   it('каждое поле двигает счётчик', () => {
-    const keys: Array<keyof ProfileFilled> = ['name', 'bio', 'avatar', 'handle', 'status', 'pronouns', 'links'];
+    const keys: Array<keyof ProfileFilled> = ['name', 'bio', 'avatar', 'handle', 'status', 'links'];
     keys.forEach((k) => {
       const one = { ...EMPTY, [k]: k === 'avatar' ? true : 'x' } as ProfileFilled;
       expect(profileCompletionPct(one)).toBeGreaterThan(0);
@@ -115,7 +115,7 @@ describe('полоса заполненности', () => {
   it('счётчик растёт монотонно и не выходит за сто', () => {
     let prev = -1;
     const filled: ProfileFilled = { ...EMPTY };
-    const keys: Array<keyof ProfileFilled> = ['name', 'bio', 'avatar', 'handle', 'status', 'pronouns', 'links'];
+    const keys: Array<keyof ProfileFilled> = ['name', 'bio', 'avatar', 'handle', 'status', 'links'];
     keys.forEach((k) => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (filled as any)[k] = k === 'avatar' ? true : 'x';
@@ -126,4 +126,11 @@ describe('полоса заполненности', () => {
     });
     expect(prev).toBe(100);
   });
+});
+
+
+it('legacy pronouns are not required to complete the visible profile', () => {
+  const profile = { name: 'Owner', bio: 'About', avatar: true, handle: 'owner', status: 'Available', pronouns: '', links: 'example.com' };
+  expect(profileCompletionPct(profile)).toBe(100);
+  expect(profileCompletionPct({ ...profile, pronouns: 'legacy value' })).toBe(100);
 });
