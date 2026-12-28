@@ -23,17 +23,29 @@
 
     <!-- Сброс стилей react-native-web: https://necolas.github.io/react-native-web/docs/setup/#root-element -->
     <style id="expo-reset">
-      html,
-      body {
+      /* The app shell stays still. Nested lists and galleries own scrolling. */
+      html, body, #root {
+        box-sizing: border-box;
+        width: 100%;
         height: 100%;
+        min-width: 0;
+        margin: 0;
+        overflow: hidden;
+        overflow: clip;
+        overscroll-behavior: none;
       }
       body {
-        overflow: hidden;
+        position: fixed;
+        inset: 0;
+        touch-action: pan-x pan-y;
       }
       #root {
         display: flex;
-        height: 100%;
-        flex: 1;
+        height: 100dvh;
+      }
+      #root > * {
+        min-width: 0;
+        max-width: 100%;
       }
     </style>
   <meta name="theme-color" content="#0B0B12">
@@ -72,6 +84,6 @@
     </script>
     <noscript>Для работы AirChat нужен JavaScript.</noscript>
     <div id="root"></div>
-  <script src="/_expo/static/js/web/__expo-metro-runtime-1f8f5d3ca6b7f58204d51e14506d73fb.js" defer></script><script src="/_expo/static/js/web/__common-199ab519150046dbacb9cc43f38f4b61.js" defer></script><script src="/_expo/static/js/web/index-5e0dac0bb188c8e3c123c40f72095c85.js" defer></script>
+  <script src="/_expo/static/js/web/__expo-metro-runtime-1f8f5d3ca6b7f58204d51e14506d73fb.js" defer></script><script src="/_expo/static/js/web/__common-db492e7ac93a52218b9e69cc5530a4b2.js" defer></script><script src="/_expo/static/js/web/index-d9e5de898d05cc5283f95c8a02eb9a7c.js" defer></script>
 </body>
 </html>
