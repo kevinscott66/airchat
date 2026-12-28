@@ -48,7 +48,8 @@ self.addEventListener('notificationclick', (event) => {
     const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of clientList) {
       // Своя же вкладка — поднимаем её, а не открываем вторую копию.
-      if (new URL(client.url).origin === self.location.origin && 'focus' in client) {
+      const url = new URL(client.url);
+      if (url.origin === self.location.origin && ['/', '/index.html'].includes(url.pathname) && 'focus' in client) {
         return client.focus();
       }
     }
